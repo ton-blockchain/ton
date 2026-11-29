@@ -900,9 +900,9 @@ void count_edge_forms(td::Slice raw, EdgeForms& forms) {
   for (unsigned i = 0; i < nodes; ++i) {
     ASSERT_EQ(read(4), 0u);
     refs[i] = read(4);
-    const auto small = read(1);
+    const auto is_small = read(1);
     const auto length = read(7);
-    prefix_bits[i] = small ? length % 8 : 0;
+    prefix_bits[i] = is_small ? length % 8 : 0;
   }
   std::vector<std::vector<bool>> adjacent(nodes);
   for (unsigned i = 0; i < nodes; ++i) {
@@ -1100,9 +1100,10 @@ TEST(BocCompressionRoundtrip, WideDagsExerciseEveryEdgeEncoding) {
   EdgeForms forms;
   // A three-node DAG forces a non-adjacent implicit-tail edge.
   auto leaf = tagged_cell(1);
-  Roots small{tagged_cell(3, {leaf, tagged_cell(2, {leaf})})};
-  roundtrip(small);
-  count_edge_forms(pre_lz4(vm::boc_compress(small, Algorithm::ImprovedStructureLZ4).move_as_ok()).as_slice(), forms);
+  Roots small_roots{tagged_cell(3, {leaf, tagged_cell(2, {leaf})})};
+  roundtrip(small_roots);
+  count_edge_forms(pre_lz4(vm::boc_compress(small_roots, Algorithm::ImprovedStructureLZ4).move_as_ok()).as_slice(),
+                   forms);
 
   std::mt19937 random(0xed9e2026u);
   for (unsigned width : {16u, 127u, 128u, 255u, 256u, 511u, 512u, 1024u}) {
