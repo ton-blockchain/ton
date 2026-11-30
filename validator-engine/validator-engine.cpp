@@ -3052,7 +3052,7 @@ void ValidatorEngine::issue_shard_overlay_certificates() {
           full_node_, &ton::validator::fullnode::FullNode::sign_shard_overlay_certificate, shard, signed_key, expire_at,
           max_size,
           [src, target, shard, signed_key, issue_by, expire_at, max_size,
-           adnl = adnl_.get()](td::Result<td::BufferSlice> R) mutable {
+           quic = quic_.get()](td::Result<td::BufferSlice> R) mutable {
             if (R.is_error()) {
               LOG(WARNING) << "shard overlay cert issue failed target=" << target << " signed_key=" << signed_key
                            << " shard=" << shard << " issuer=" << issue_by << " error=" << R.move_as_error();
@@ -3070,7 +3070,7 @@ void ValidatorEngine::issue_shard_overlay_certificates() {
                       << " shard=" << shard << " issuer=" << issue_by << " expire_at=" << expire_at
                       << " max_size=" << max_size;
             td::actor::send_closure(
-                adnl, &ton::adnl::Adnl::send_message, src, target,
+                quic, &ton::quic::QuicSender::send_message, src, target,
                 ton::create_serialize_tl_object<ton::ton_api::engine_validator_importShardOverlayCertificate>(
                     shard.workchain, static_cast<td::int64>(shard.shard),
                     ton::create_tl_object<ton::ton_api::engine_validator_keyHash>(signed_key.bits256_value()),
