@@ -269,7 +269,8 @@ int main() {
      private:
       std::atomic<td::uint32> &remaining_;
     };
-    td::actor::send_closure(adnl, &ton::adnl::Adnl::subscribe, dst, "1", std::make_unique<Callback>(remaining));
+    td::actor::send_closure(adnl, &ton::adnl::Adnl::subscribe_including_native, dst, "1",
+                            std::make_unique<Callback>(remaining));
   });
 
   LOG(ERROR) << "Ed25519 version is " << td::Ed25519::version();
@@ -365,7 +366,7 @@ int main() {
       Callback() {
       }
     };
-    td::actor::send_closure(adnl, &ton::adnl::Adnl::subscribe, dst, "2", std::make_unique<Callback>());
+    td::actor::send_closure(adnl, &ton::adnl::Adnl::subscribe_including_native, dst, "2", std::make_unique<Callback>());
   });
 
   LOG(ERROR) << "testing queries";

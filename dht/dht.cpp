@@ -90,7 +90,7 @@ void DhtMemberImpl::start_up() {
                                     ton_api::dht_requestReversePingCont::ID};
 
   for (auto it : methods) {
-    td::actor::send_closure(adnl_, &adnl::Adnl::subscribe, id_, adnl::Adnl::int_to_bytestring(it),
+    td::actor::send_closure(adnl_, &adnl::Adnl::subscribe_including_native, id_, adnl::Adnl::int_to_bytestring(it),
                             std::make_unique<Callback>(actor_id(this), id_));
   }
   alarm_timestamp() = td::Timestamp::in(1.0);

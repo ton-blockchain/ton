@@ -125,8 +125,12 @@ class Adnl : public AdnlSenderInterface {
 
   virtual void check_id_exists(AdnlNodeIdShort id, td::Promise<bool> promise) = 0;
 
-  // subscribe to (some) messages(+queries) to this local id
+  // Subscribe to messages and queries delivered through the shared dispatcher (QUIC and ADNL-ext).
+  // Native ADNL peer-pair ingress is disabled by default.
   virtual void subscribe(AdnlNodeIdShort dst, std::string prefix, std::unique_ptr<Callback> callback) = 0;
+  // Explicit legacy opt-in for DHT and native-ADNL tests/tools.
+  virtual void subscribe_including_native(AdnlNodeIdShort dst, std::string prefix,
+                                          std::unique_ptr<Callback> callback) = 0;
   virtual void unsubscribe(AdnlNodeIdShort dst, std::string prefix) = 0;
 
   // subscribe to local id status updates

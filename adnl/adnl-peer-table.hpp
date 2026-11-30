@@ -107,6 +107,7 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
   void add_id_ex(AdnlNodeIdFull id, AdnlAddressList addr_list, td::uint8 cat, td::uint32 mode) override;
   void del_id(AdnlNodeIdShort id, td::Promise<td::Unit> promise) override;
   void subscribe(AdnlNodeIdShort dst, std::string prefix, std::unique_ptr<Callback> callback) override;
+  void subscribe_including_native(AdnlNodeIdShort dst, std::string prefix, std::unique_ptr<Callback> callback) override;
   void unsubscribe(AdnlNodeIdShort dst, std::string prefix) override;
   void add_local_id_callback(std::unique_ptr<LocalIdCallback> callback) override;
   void register_dht_node(td::actor::ActorId<dht::Dht> dht_node) override;
