@@ -812,13 +812,17 @@ if (NOT NIX)
     endif()
 endif()
 
-# Tolk tests
+# Fift and Tolk CLI tests
 if (NOT NIX)
     if (MSVC)
       set(PYTHON_VER "python")
     else()
       set(PYTHON_VER "python3")
     endif()
+    add_test(
+      NAME test-fift-script-stdin
+      COMMAND ${PYTHON_VER} "${CMAKE_CURRENT_SOURCE_DIR}/test/fift-script-stdin.py" $<TARGET_FILE:fift>)
+
     add_test(
       NAME test-tolk
       COMMAND ${PYTHON_VER} tolk-tester.py tests/
