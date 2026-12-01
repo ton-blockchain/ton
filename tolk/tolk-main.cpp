@@ -331,6 +331,21 @@ static void compilation_succeed_after_output_done() {
   }
 }
 
+static bool write_output_file(const std::string& path, const std::string& contents) {
+  std::ofstream file(path);
+  if (!file.is_open()) {
+    std::cerr << "Failed to create output file " << path << std::endl;
+    return false;
+  }
+  file << contents;
+  file.close();
+  if (!file) {
+    std::cerr << "Failed to write output file " << path << std::endl;
+    return false;
+  }
+  return true;
+}
+
 int main(int argc, char* const argv[]) {
   int i;
   const char* color_mode = "auto";
@@ -461,12 +476,6 @@ int main(int argc, char* const argv[]) {
     return 0;
   }
 
-  std::ofstream fif_out_file(G_settings.output_filename);
-  if (!fif_out_file.is_open()) {
-    std::cerr << "Failed to create output file " << G_settings.output_filename << std::endl;
-    return 2;
-  }
-
   // for "out.fif", calculate "out.abi.json", "out.boc64.txt", etc.
   size_t len = G_settings.output_filename.size();
   std::string out_basename = G_settings.output_filename.substr(0, G_settings.output_filename.ends_with(".fif") ? len - 4 : len);
@@ -475,41 +484,26 @@ int main(int argc, char* const argv[]) {
     return 2;
   }
 
-  fif_out_file << result.fift_code;
   if (G_settings.emit_debug_marks) {
     // on a stack: BoC (TVM bytecode) + debug marks (dict), save this dict
-    fif_out_file << "boc>B \"" << out_basename << ".debugMarks.boc\" B>file\n";
+    result.fift_code += "boc>B \"" + out_basename + ".debugMarks.boc\" B>file\n";
   }
   if (G_settings.emit_compiled_boc || G_settings.emit_debug_marks) {
     // save BoC (TVM bytecode) to a separate file; if debug marks, we also need it aside
-    fif_out_file << "dup boc>B \"" << out_basename << ".compiled.boc\" B>file\n";
+    result.fift_code += "dup boc>B \"" + out_basename + ".compiled.boc\" B>file\n";
   }
 
-  if (G_settings.emit_contract_abi) {
-    std::ofstream abi_out_file(out_basename + ".abi.json");
-    if (!abi_out_file.is_open()) {
-      std::cerr << "Failed to create output file " << out_basename << ".abi.json" << std::endl;
-      return 2;
-    }
-    abi_out_file << result.abi_json;
+  if (!write_output_file(G_settings.output_filename, result.fift_code)) {
+    return 2;
   }
-
-  if (G_settings.emit_symbol_types) {
-    std::ofstream symbol_types_out_file(out_basename + ".symbolTypes.json");
-    if (!symbol_types_out_file.is_open()) {
-      std::cerr << "Failed to create output file " << out_basename << ".symbolTypes.json" << std::endl;
-      return 2;
-    }
-    symbol_types_out_file << result.symbols_json;
+  if (G_settings.emit_contract_abi && !write_output_file(out_basename + ".abi.json", result.abi_json)) {
+    return 2;
   }
-
-  if (G_settings.emit_debug_marks) {
-    std::ofstream debug_marks_out_file(out_basename + ".debugMarks.json");
-    if (!debug_marks_out_file.is_open()) {
-      std::cerr << "Failed to create output file " << out_basename << ".debugMarks.json" << std::endl;
-      return 2;
-    }
-    debug_marks_out_file << result.marks_json;
+  if (G_settings.emit_symbol_types && !write_output_file(out_basename + ".symbolTypes.json", result.symbols_json)) {
+    return 2;
+  }
+  if (G_settings.emit_debug_marks && !write_output_file(out_basename + ".debugMarks.json", result.marks_json)) {
+    return 2;
   }
 
   compilation_succeed_after_output_done();
