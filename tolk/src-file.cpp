@@ -239,7 +239,7 @@ void SrcRange::output_underlined(std::ostream& os, const char* ansi_gutter, cons
   os << ansi_gutter << std::right << std::setw(4) << start.line_no << " | " << ansi_reset << start.line_str << "\n";
   os << ansi_gutter << "    " << " | " << ansi_reset;
   for (int i = 1; i < start.char_no; ++i) {
-    os << ' ';
+    os << (start.line_str[i - 1] == '\t' ? '\t' : ' ');
   }
   int end_char_no_first_line = start.line_no == end.line_no ? end.char_no - 1 : static_cast<int>(start.line_str.size());
   os << ansi_underline;
