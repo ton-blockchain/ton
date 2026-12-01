@@ -471,7 +471,11 @@ int main(int argc, char* const argv[]) {
 
   // if output filename is empty, no files are written (only Fift code is written into stdout)
   if (G_settings.output_filename.empty()) {
-    std::cout << result.fift_code;
+    std::cout << result.fift_code << std::flush;
+    if (!std::cout) {
+      std::cerr << "Failed to write compiler output to stdout" << std::endl;
+      return 2;
+    }
     compilation_succeed_after_output_done();
     return 0;
   }

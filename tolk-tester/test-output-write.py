@@ -45,6 +45,24 @@ def main() -> None:
         assert "Failed to write output file limited.fif" in failure.stderr, failure.stderr
         assert '{"status":"ok"}' not in failure.stderr, failure.stderr
 
+        stdout_args = [tolk, "--json-errors", "main.tolk"]
+        success = subprocess.run(
+            stdout_args, cwd=directory, env=env, capture_output=True,
+            text=True, check=True,
+        )
+        assert success.stdout, "Expected Fift output on stdout"
+        assert json.loads(success.stderr) == {"status": "ok"}, success.stderr
+
+        with (directory / "stdout.fif").open("wb") as stream:
+            failure = subprocess.run(
+                stdout_args, cwd=directory, env=env, stdout=stream,
+                stderr=subprocess.PIPE, text=True, check=False,
+                preexec_fn=deny_file_writes, restore_signals=False,
+            )
+        assert failure.returncode == 2, (failure.returncode, failure.stderr)
+        assert "Failed to write compiler output to stdout" in failure.stderr, failure.stderr
+        assert '{"status":"ok"}' not in failure.stderr, failure.stderr
+
 
 if __name__ == "__main__":
     main()
