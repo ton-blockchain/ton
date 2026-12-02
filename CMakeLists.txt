@@ -772,6 +772,17 @@ ton_test(test-tdutils)
 ton_test(test-tonlib-offline)
 #END tonlib
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT NIX)
+  add_test(
+    NAME test-tolk-runner-utf8
+    COMMAND ${CMAKE_COMMAND} -E env "LC_ALL=C" "PYTHONCOERCECLOCALE=0" "PYTHONUTF8=0"
+      "TOLK_EXECUTABLE=$<TARGET_FILE:tolk>" "FIFT_EXECUTABLE=$<TARGET_FILE:fift>"
+      "TOLK_STDLIB=${CMAKE_CURRENT_SOURCE_DIR}/crypto/smartcont/tolk-stdlib"
+      "FIFTPATH=${CMAKE_CURRENT_SOURCE_DIR}/crypto/fift/lib"
+      python3 tolk-tester.py tests/ strings-tests.tolk
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tolk-tester)
+endif()
+
 # FunC tests
 if (NOT NIX)
     if (MSVC)
