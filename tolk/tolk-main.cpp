@@ -321,7 +321,10 @@ static void compilation_failed_output_errors(const std::vector<ThrownParseError>
 }
 
 static void compilation_failed_with_fatal(const std::string& message) {
-  // no location, no pretty header, no colorize, no json output, just "fatal", something unexpected happened
+  if (G_settings.show_errors_as_json) {
+    compilation_failed_output_errors({ThrownParseError(nullptr, SrcRange::undefined(), message, {})});
+    return;
+  }
   std::cerr << "fatal: " << message << std::endl;
 }
 

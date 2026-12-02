@@ -850,3 +850,10 @@ ton_test(test-db ${TEST_OPTIONS})
 add_subdirectory(test)
 endif()
 #END internal
+
+if (NOT NIX)
+  add_test(
+    NAME test-tolk-json-diagnostics
+    COMMAND ${CMAKE_COMMAND} -E env "TOLK_STDLIB=${CMAKE_CURRENT_SOURCE_DIR}/crypto/smartcont/tolk-stdlib"
+    ${PYTHON_VER} "${CMAKE_CURRENT_SOURCE_DIR}/tolk-tester/test-json-diagnostics.py" $<TARGET_FILE:tolk>)
+endif()
