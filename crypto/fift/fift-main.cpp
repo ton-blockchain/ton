@@ -44,6 +44,7 @@
 #include "td/utils/logging.h"
 #include "td/utils/misc.h"
 #include "td/utils/port/path.h"
+#include "td/utils/port/wstring_convert.h"
 #include "vm/stack.hpp"
 
 #include "Dictionary.h"
@@ -89,7 +90,7 @@ void parse_include_path_set(std::string include_path_set, std::vector<std::strin
   }
 }
 
-int main(int argc, char* const argv[]) {
+static int fift_main(int argc, char* const argv[]) {
   bool interactive = false;
   bool fift_preload = true, no_env = false;
   bool script_mode = false;
@@ -217,4 +218,32 @@ int main(int argc, char* const argv[]) {
       }
     }
   }
+  return 0;
 }
+
+#if TD_WINDOWS
+int wmain(int argc, wchar_t* argv[]) {
+  // The narrow CRT arguments may lose characters before Fift can read the path.
+  std::vector<std::string> arguments;
+  arguments.reserve(argc);
+  for (int i = 0; i < argc; ++i) {
+    auto utf8 = td::from_wstring(argv[i]);
+    if (utf8.is_error()) {
+      std::cerr << "Cannot decode command-line argument " << i << "\n";
+      return 2;
+    }
+    arguments.push_back(utf8.move_as_ok());
+  }
+  std::vector<char*> utf8_argv;
+  utf8_argv.reserve(arguments.size() + 1);
+  for (auto& argument : arguments) {
+    utf8_argv.push_back(argument.data());
+  }
+  utf8_argv.push_back(nullptr);
+  return fift_main(argc, utf8_argv.data());
+}
+#else
+int main(int argc, char* argv[]) {
+  return fift_main(argc, argv);
+}
+#endif
