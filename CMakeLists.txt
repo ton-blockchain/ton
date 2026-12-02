@@ -823,6 +823,10 @@ if (NOT NIX)
       NAME test-tolk
       COMMAND ${PYTHON_VER} tolk-tester.py tests/
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tolk-tester)
+    add_test(
+      NAME test-tolk-unicode-source
+      COMMAND ${CMAKE_COMMAND} -E env "TOLK_STDLIB=${CMAKE_CURRENT_SOURCE_DIR}/crypto/smartcont/tolk-stdlib"
+      ${PYTHON_VER} "${CMAKE_CURRENT_SOURCE_DIR}/tolk-tester/test-unicode-source.py" $<TARGET_FILE:tolk>)
     if (WIN32)
         set_property(TEST test-tolk PROPERTY ENVIRONMENT
           "TOLK_EXECUTABLE=${CMAKE_CURRENT_BINARY_DIR}/tolk/tolk.exe"
