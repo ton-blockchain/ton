@@ -767,6 +767,12 @@ ton_test(test-smartcont)
 ton_test(test-net)
 ton_test(test-tdactor)
 
+if (NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME test-tlbc-relative-include
+    COMMAND ${CMAKE_COMMAND} "-DTLBC=$<TARGET_FILE:tlbc>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/test/tlbc-relative-include.cmake")
+endif()
+
 #BEGIN tonlib
 ton_test(test-tdutils)
 ton_test(test-tonlib-offline)
