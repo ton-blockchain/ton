@@ -812,12 +812,6 @@ if (NOT NIX)
     endif()
 endif()
 
-if (WIN32 AND NOT NIX)
-  add_test(
-    NAME test-fift-windows-arguments
-    COMMAND ${PYTHON_VER} ${CMAKE_CURRENT_SOURCE_DIR}/crypto/test/fift/test-windows-arguments.py $<TARGET_FILE:fift>)
-endif()
-
 # Tolk tests
 if (NOT NIX)
     if (MSVC)
@@ -840,6 +834,12 @@ if (NOT NIX)
           "FIFT_EXECUTABLE=${CMAKE_CURRENT_BINARY_DIR}/crypto/fift"
           "FIFTPATH=${CMAKE_CURRENT_SOURCE_DIR}/crypto/fift/lib/")
     endif()
+endif()
+
+if (WIN32 AND NOT NIX)
+  add_test(
+    NAME test-fift-windows-arguments
+    COMMAND ${PYTHON_VER} "${CMAKE_CURRENT_SOURCE_DIR}/crypto/test/fift/test-windows-arguments.py" $<TARGET_FILE:fift>)
 endif()
 
 #BEGIN internal
