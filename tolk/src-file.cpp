@@ -62,8 +62,14 @@ SrcFilePtr AllRegisteredSrcFiles::locate_and_register_source_file(const std::str
     throw Fatal("Failed to read " + realpath + ": " + text.move_as_error().message().str());
   }
 
+  std::string source = text.move_as_ok();
+  constexpr std::string_view utf8_bom = "\xef\xbb\xbf";
+  if (source.starts_with(utf8_bom)) {
+    source.erase(0, utf8_bom.size());
+  }
+
   int file_id = static_cast<int>(all_src_files.size());   // SrcFile::file_id is the index in all files
-  SrcFile* created = new SrcFile(file_id, is_stdlib, std::move(realpath), text.move_as_ok());
+  SrcFile* created = new SrcFile(file_id, is_stdlib, std::move(realpath), std::move(source));
   if (G_settings.verbosity >= 1) {
     std::cerr << "register file_id " << created->file_id << " " << created->realpath << std::endl;
   }
