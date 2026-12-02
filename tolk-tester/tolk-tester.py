@@ -271,7 +271,7 @@ class TolkTestFile:
         self.pivot_typeid = 128
 
     def parse_input_from_tolk_file(self):
-        with open(self.tolk_filename, "r") as fd:
+        with open(self.tolk_filename, "r", encoding="utf-8") as fd:
             lines = fd.read().splitlines()
         self.line_idx = 0
 
@@ -374,7 +374,7 @@ class TolkTestFile:
         if exit_code != 0 and not self.compilation_should_fail:
             raise TolkCompilationFailedError("tolk exit_code = %d" % exit_code, stderr)
 
-        with open(self.get_runner_fif_filename(), "w") as fd:
+        with open(self.get_runner_fif_filename(), "w", encoding="utf-8") as fd:
             fd.write("\"%s\" include <s constant code\n" % self.get_compiled_fif_filename())
             for t in self.input_output:
                 fd.write("%s %d code 1 runvmx abort\"exitcode is not 0\" .s cr { drop } depth 1- times\n" % (t.input, t.method_id))
@@ -403,13 +403,13 @@ class TolkTestFile:
             self.input_output[i].check(stdout_lines, i, self.pivot_typeid)
 
         if len(self.fif_codegen):
-            with open(self.get_compiled_fif_filename()) as fd:
+            with open(self.get_compiled_fif_filename(), encoding="utf-8") as fd:
                 fif_output = fd.readlines()
             for fif_codegen in self.fif_codegen:
                 fif_codegen.check(fif_output)
 
         if len(self.abi_json):
-            with open(self.get_compiled_abi_filename()) as fd:
+            with open(self.get_compiled_abi_filename(), encoding="utf-8") as fd:
                 abi_output = fd.readlines()
             for abi_json in self.abi_json:
                 abi_json.check(abi_output)
@@ -466,7 +466,7 @@ def run_all_tests(tests: List[str]):
         except CompareFifCodegenError as e:
             print("  Mismatch in fif codegen:", e, file=sys.stderr)
             print("  Was compiled to:", testcase.get_compiled_fif_filename(), file=sys.stderr)
-            print(open(testcase.get_compiled_fif_filename()).read(), file=sys.stderr)
+            print(open(testcase.get_compiled_fif_filename(), encoding="utf-8").read(), file=sys.stderr)
             exit(2)
         except CompareCodeHashError as e:
             print("  Mismatch in code hash:", e, file=sys.stderr)
