@@ -823,10 +823,6 @@ if (NOT NIX)
       NAME test-tolk
       COMMAND ${PYTHON_VER} tolk-tester.py tests/
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tolk-tester)
-    add_test(
-      NAME test-tolk-json-diagnostics
-      COMMAND ${CMAKE_COMMAND} -E env "TOLK_STDLIB=${CMAKE_CURRENT_SOURCE_DIR}/crypto/smartcont/tolk-stdlib"
-      ${PYTHON_VER} "${CMAKE_CURRENT_SOURCE_DIR}/tolk-tester/test-json-diagnostics.py" $<TARGET_FILE:tolk>)
     if (WIN32)
         set_property(TEST test-tolk PROPERTY ENVIRONMENT
           "TOLK_EXECUTABLE=${CMAKE_CURRENT_BINARY_DIR}/tolk/tolk.exe"
@@ -854,3 +850,10 @@ ton_test(test-db ${TEST_OPTIONS})
 add_subdirectory(test)
 endif()
 #END internal
+
+if (NOT NIX)
+  add_test(
+    NAME test-tolk-json-diagnostics
+    COMMAND ${CMAKE_COMMAND} -E env "TOLK_STDLIB=${CMAKE_CURRENT_SOURCE_DIR}/crypto/smartcont/tolk-stdlib"
+    ${PYTHON_VER} "${CMAKE_CURRENT_SOURCE_DIR}/tolk-tester/test-json-diagnostics.py" $<TARGET_FILE:tolk>)
+endif()
