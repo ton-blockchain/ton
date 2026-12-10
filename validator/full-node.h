@@ -184,7 +184,7 @@ class FullNode : public td::actor::Actor {
   enum { broadcast_mode_public = 1, broadcast_mode_protected = 2, broadcast_mode_custom = 4, broadcast_mode_all = 7 };
 
   static constexpr td::uint32 PROTO_VERSION_MAJOR = 3;
-  static constexpr td::uint32 PROTO_VERSION_MINOR = 4;
+  static constexpr td::uint32 PROTO_VERSION_MINOR = 5;
 
   static td::actor::ActorOwn<FullNode> create(adnl::AdnlNodeIdShort adnl_id, FileHash zero_state_file_hash,
                                               FullNodeOptions opts, td::actor::ActorId<keyring::Keyring> keyring,

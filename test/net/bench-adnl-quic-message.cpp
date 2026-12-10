@@ -395,7 +395,7 @@ class BenchmarkRunner final : public td::actor::Actor {
     add_peer(client, server);
     add_peer(server, client);
 
-    td::actor::send_closure(server.adnl, &ton::adnl::Adnl::subscribe, server.id,
+    td::actor::send_closure(server.adnl, &ton::adnl::Adnl::subscribe_including_native, server.id,
                             ton::adnl::Adnl::int_to_bytestring(PAYLOAD_MAGIC),
                             std::make_unique<MessageCallback>(counter_));
     co_await td::actor::Yield{};

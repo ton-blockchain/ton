@@ -509,7 +509,7 @@ void run_server(Config config) {
 
   scheduler.run_in_context([&] {
     node = make_node(config, db_root, server_private_key(config.server_id), 'S', config.server_id);
-    td::actor::send_closure(node.adnl, &ton::adnl::Adnl::subscribe, node.local_id(), "B",
+    td::actor::send_closure(node.adnl, &ton::adnl::Adnl::subscribe_including_native, node.local_id(), "B",
                             std::make_unique<Server>(config.response_size));
     LOG(ERROR) << "Server listening on " << config.local_addr;
   });

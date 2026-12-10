@@ -650,7 +650,7 @@ void AdnlPeerPairImpl::process_message(const adnlmessage::AdnlMessageConfirmChan
 void AdnlPeerPairImpl::process_message(const adnlmessage::AdnlMessageCustom &message) {
   respond_with_nop();
   pp_metrics_.app.record(metrics::Kind::message, metrics::Direction::in, message.data().as_slice());
-  td::actor::send_closure(local_actor_, &AdnlLocalId::deliver, peer_id_short_, message.data());
+  td::actor::send_closure(local_actor_, &AdnlLocalId::deliver_native, peer_id_short_, message.data());
 }
 
 void AdnlPeerPairImpl::process_message(const adnlmessage::AdnlMessageNop &message) {
@@ -680,7 +680,8 @@ void AdnlPeerPairImpl::process_message(const adnlmessage::AdnlMessageQuery &mess
     }
   });
   pp_metrics_.app.record(metrics::Kind::query, metrics::Direction::in, message.data().as_slice());
-  td::actor::send_closure(local_actor_, &AdnlLocalId::deliver_query, peer_id_short_, message.data(), std::move(P));
+  td::actor::send_closure(local_actor_, &AdnlLocalId::deliver_query_native, peer_id_short_, message.data(),
+                          std::move(P));
 }
 
 void AdnlPeerPairImpl::process_message(const adnlmessage::AdnlMessageAnswer &message) {

@@ -116,6 +116,30 @@ void AdnlLocalId::deliver_ex(AdnlNodeIdShort src, td::BufferSlice data, td::Prom
   promise.set_error(td::Status::Error(ErrorCode::warning, "dropping IN message: no callbacks for custom message"));
 }
 
+bool AdnlLocalId::native_adnl_allowed(td::Slice data) const {
+  for (const auto &prefix : native_adnl_prefixes_) {
+    if (prefix.size() <= data.size() && data.substr(0, prefix.size()) == td::Slice(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void AdnlLocalId::deliver_native(AdnlNodeIdShort src, td::BufferSlice data) {
+  if (native_adnl_allowed(data.as_slice())) {
+    deliver(src, std::move(data));
+  }
+}
+
+void AdnlLocalId::deliver_query_native(AdnlNodeIdShort src, td::BufferSlice data,
+                                       td::Promise<td::BufferSlice> promise) {
+  if (!native_adnl_allowed(data.as_slice())) {
+    promise.set_error(td::Status::Error(ErrorCode::cancelled, "native ADNL ingress is disabled"));
+    return;
+  }
+  deliver_query(src, std::move(data), std::move(promise));
+}
+
 void AdnlLocalId::deliver_query(AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::BufferSlice> promise) {
   auto s = std::move(data);
   // Every transport (peer pairs, QUIC, the ext server) funnels its queries through here, so
@@ -154,6 +178,11 @@ void AdnlLocalId::subscribe(std::string prefix, std::unique_ptr<AdnlPeerTable::C
   cb_.emplace_back(prefix, std::move(callback));
 }
 
+void AdnlLocalId::subscribe_including_native(std::string prefix, std::unique_ptr<AdnlPeerTable::Callback> callback) {
+  native_adnl_prefixes_.insert(prefix);
+  subscribe(std::move(prefix), std::move(callback));
+}
+
 void AdnlLocalId::unsubscribe(std::string prefix) {
   bool deleted = false;
   for (auto it = cb_.begin(); it != cb_.end();) {
@@ -164,6 +193,7 @@ void AdnlLocalId::unsubscribe(std::string prefix) {
       it++;
     }
   }
+  native_adnl_prefixes_.erase(prefix);
   LOG_CHECK(deleted) << this << ": cannot unsubscribe: prefix " << td::buffer_to_hex(prefix) << " not found";
 }
 

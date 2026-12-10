@@ -324,6 +324,15 @@ void AdnlPeerTableImpl::subscribe(AdnlNodeIdShort dst, std::string prefix, std::
   td::actor::send_closure(it->second.local_id, &AdnlLocalId::subscribe, prefix, std::move(callback));
 }
 
+void AdnlPeerTableImpl::subscribe_including_native(AdnlNodeIdShort dst, std::string prefix,
+                                                   std::unique_ptr<Callback> callback) {
+  auto it = local_ids_.find(dst);
+  LOG_CHECK(it != local_ids_.end()) << "dst=" << dst;
+
+  td::actor::send_closure(it->second.local_id, &AdnlLocalId::subscribe_including_native, std::move(prefix),
+                          std::move(callback));
+}
+
 void AdnlPeerTableImpl::unsubscribe(AdnlNodeIdShort dst, std::string prefix) {
   auto it = local_ids_.find(dst);
 

@@ -53,11 +53,14 @@ class AdnlLocalId : public td::actor::Actor {
   void decrypt_message(td::BufferSlice data, td::Promise<td::BufferSlice> promise);
   void deliver(AdnlNodeIdShort src, td::BufferSlice data);
   void deliver_ex(AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::Unit> promise);
+  void deliver_native(AdnlNodeIdShort src, td::BufferSlice data);
   void deliver_query(AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::BufferSlice> promise);
+  void deliver_query_native(AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::BufferSlice> promise);
   void receive(td::IPAddress addr, td::BufferSlice data);
   void receive_decrypted(td::IPAddress addr, td::Result<td::BufferSlice> data, size_t data_size);
 
   void subscribe(std::string prefix, std::unique_ptr<AdnlPeerTable::Callback> callback);
+  void subscribe_including_native(std::string prefix, std::unique_ptr<AdnlPeerTable::Callback> callback);
   void unsubscribe(std::string prefix);
 
   void update_address_list(AdnlAddressList addr_list);
@@ -99,6 +102,10 @@ class AdnlLocalId : public td::actor::Actor {
   td::actor::ActorId<keyring::Keyring> keyring_;
   td::actor::ActorId<dht::Dht> dht_node_;
   std::vector<std::pair<std::string, std::unique_ptr<AdnlPeerTable::Callback>>> cb_;
+
+  // Temporary native-ADNL exception for DHT. Delete together with native ADNL.
+  std::set<std::string> native_adnl_prefixes_;
+  bool native_adnl_allowed(td::Slice data) const;
 
   AdnlAddressList addr_list_;
   AdnlNodeIdFull id_;
