@@ -370,3 +370,35 @@ __Enabled in mainnet on 2026-11-04__
   - Root cell is not counted.
 - Libraries are not allowed in `StateInit` of messages.
 - Changed action phase exit code for invalid messages in certain cases.
+
+## Version 19 (experimental, this fork)
+
+### ML-DSA-44 signature verification
+
+`F917 MLDSA44_CHKSIGNU` (`hash signature public_key - ok`) verifies a
+[FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) pure ML-DSA-44 signature with the empty context.
+The message is the unsigned 256-bit `hash` encoded as exactly 32 big-endian bytes, including leading zeroes.
+There is no additional digest or HashML-DSA prehash. Returns `-1` for a valid signature and `0` otherwise.
+Before version 19 the opcode is invalid (exit code 6).
+
+Both `signature` and `public_key` are cells containing raw bytes without a length, tag or DER wrapper:
+
+| Input | Bytes | Non-final cells | Final cell |
+|---|---:|---:|---:|
+| Signature | 2420 | 19 | 7 bytes |
+| Public key | 1312 | 10 | 42 bytes |
+
+Each chain consists of ordinary cells. Each non-final cell contains exactly 127 bytes and one reference
+to the next cell. The final cell has no references. The VM checks the hash range first (exit code 5),
+then reads the signature followed by the public key. An incorrectly shaped chain raises cell underflow
+(exit code 9), including for exotic cells. Library references are not resolved.
+
+Gas: 26 plus normal cell loads (100 per new cell hash, 25 on repeat). After decoding, the instruction
+shares the signature counter with `CHKSIGNU` and `CHKSIGNS`. The first ten checks in total incur no
+extra charge; each subsequent check costs an extra 4000 gas, including unsuccessful verifications.
+A first check with 31 distinct, previously unloaded cells costs 3126 gas.
+
+Tolk: `isMLDSA44SignatureValid(hash, signature, publicKey)`. FunC: `check_mldsa44_signature(hash, signature, public_key)`.
+For a wallet storing just the key commitment, compare `publicKey.hash()` (the TON representation hash
+of the canonical key chain) with the stored value before checking the signature. Bind the signed order
+to the wallet, network, sequence number and expiry, and perform all checks before `ACCEPT`.
