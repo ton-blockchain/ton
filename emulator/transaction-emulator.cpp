@@ -2,6 +2,7 @@
 
 #include "crypto/common/refcnt.hpp"
 #include "tdutils/td/utils/Time.h"
+#include "vm/tonops.h"
 #include "vm/vm.h"
 
 #include "transaction-emulator.h"
@@ -34,6 +35,7 @@ td::Result<std::unique_ptr<TransactionEmulator::EmulationResult>> TransactionEmu
     return fetch_res.move_as_error_prefix("cannot fetch config params ");
   }
 
+  TRY_STATUS(vm::check_crypto_support(compute_phase_cfg.global_version));
   TRY_STATUS(vm::init_vm(debug_enabled_));
 
   if (!lt) {

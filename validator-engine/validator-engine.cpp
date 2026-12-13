@@ -33,8 +33,10 @@
 #include "auto/tl/lite_api.h"
 #include "auto/tl/ton_api.h"
 #include "common/errorlog.h"
+#include "common/global-version.h"
 #include "crypto/Ed25519.h"
 #include "crypto/fift/utils.h"
+#include "crypto/vm/tonops.h"
 #include "crypto/vm/vm.h"
 #include "dht/dht.hpp"
 #include "keys/keys.hpp"
@@ -6017,6 +6019,10 @@ int main(int argc, char *argv[]) {
   td::set_runtime_signal_handler(2, need_scheduler_status).ensure();
 
   if (auto status = td::init_signature_caches(signature_cache_slots); status.is_error()) {
+    LOG(ERROR) << status;
+    return 2;
+  }
+  if (auto status = vm::check_crypto_support(ton::SUPPORTED_VERSION); status.is_error()) {
     LOG(ERROR) << status;
     return 2;
   }

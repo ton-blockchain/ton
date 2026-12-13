@@ -18,7 +18,6 @@
 */
 #include <sodium.h>
 
-#include "openssl/mldsa.h"
 #include "vm/continuation.h"
 #include "vm/dict.h"
 #include "vm/dispatch.h"
@@ -835,9 +834,6 @@ void VmState::restore_parent_vm(int res) {
 }
 
 td::Status init_vm(bool enable_debug) {
-  if (!td::mldsa44::is_available()) {
-    return td::Status::Error("Failed to init TVM: OpenSSL ML-DSA-44 verification is unavailable");
-  }
   if (!init_op_cp0(enable_debug)) {
     return td::Status::Error("Failed to init TVM: failed to init cp0");
   }

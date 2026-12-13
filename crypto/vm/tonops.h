@@ -27,6 +27,7 @@ namespace vm {
 class OpcodeTable;
 
 void register_ton_ops(OpcodeTable& cp0);
+td::Status check_crypto_support(int global_version);
 
 namespace util {
 

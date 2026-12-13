@@ -805,6 +805,8 @@ int exec_ed25519_check_signature(VmState* st, bool from_slice) {
 
 namespace {
 
+constexpr int mldsa44_version = 19;
+
 void load_mldsa44_bytes(Ref<Cell> cell, td::MutableSlice out) {
   // Bound traversal by the expected size, and charge each load through the TVM.
   // Inspect exotic cells directly so a library reference cannot stand in for a chunk.
@@ -1475,6 +1477,13 @@ int exec_bls_push_r(VmState* st) {
   return 0;
 }
 
+td::Status check_crypto_support(int global_version) {
+  if (global_version >= mldsa44_version && !td::mldsa44::is_available()) {
+    return td::Status::Error("OpenSSL ML-DSA-44 verification is unavailable");
+  }
+  return td::Status::OK();
+}
+
 void register_ton_crypto_ops(OpcodeTable& cp0) {
   using namespace std::placeholders;
   cp0.insert(OpcodeInstr::mksimple(0xf900, 16, "HASHCU", std::bind(exec_compute_hash, _1, 0)))
@@ -1492,7 +1501,8 @@ void register_ton_crypto_ops(OpcodeTable& cp0) {
       .insert(OpcodeInstr::mksimple(0xf915, 16, "P256_CHKSIGNS", std::bind(exec_p256_chksign, _1, true))
                   ->require_version(4))
       .insert(OpcodeInstr::mksimple(0xf916, 16, "HASHBU", std::bind(exec_compute_hash, _1, 2))->require_version(12))
-      .insert(OpcodeInstr::mksimple(0xf917, 16, "MLDSA44_CHKSIGNU", exec_mldsa44_chksignu)->require_version(19))
+      .insert(OpcodeInstr::mksimple(0xf917, 16, "MLDSA44_CHKSIGNU", exec_mldsa44_chksignu)
+                  ->require_version(mldsa44_version))
 
       .insert(OpcodeInstr::mksimple(0xf920, 16, "RIST255_FROMHASH", exec_ristretto255_from_hash)->require_version(4))
       .insert(OpcodeInstr::mksimple(0xf921, 16, "RIST255_VALIDATE", std::bind(exec_ristretto255_validate, _1, false))
