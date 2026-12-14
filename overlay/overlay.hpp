@@ -22,6 +22,7 @@
 #include <any>
 #include <map>
 #include <memory>
+#include <optional>
 #include <queue>
 #include <set>
 #include <unordered_set>
@@ -134,6 +135,7 @@ class OverlayPeer {
   td::Timestamp last_out_query_at = td::Timestamp::now();
 
   td::string ip_addr_str = "undefined";
+  std::optional<td::uint32> admission_ipv4;
 
   td::Timestamp last_ping_at = td::Timestamp::never();
   double last_ping_time = -1.0;
@@ -418,10 +420,13 @@ class OverlayImpl : public Overlay {
   td::actor::Task<> process_broadcast(adnl::AdnlNodeIdShort message_from,
                                       tl_object_ptr<ton_api::overlay_plumtreeStatsPush> msg);
 
-  void add_peer(OverlayNode node, bool verified, bool checked_signature = false);
+  void add_peer(OverlayNode node, bool verified, bool checked_signature = false,
+                std::optional<td::uint32> admission_ipv4 = std::nullopt);
   void add_peers(std::vector<OverlayNode> nodes, bool verified, bool checked_signature = false);
   void add_peers(const tl_object_ptr<ton_api::overlay_nodes> &nodes, bool verified, bool checked_signature = false);
   void add_peers(const tl_object_ptr<ton_api::overlay_nodesV2> &nodes, bool verified, bool checked_signature = false);
+  td::actor::Task<> check_pending_peer_ip(OverlayNode node);
+  void queue_pending_peer(OverlayNode node);
   void process_pending_peers();
   td::actor::Task<> process_pending_peer(OverlayNode node);
   void del_some_peers();
@@ -516,7 +521,9 @@ class OverlayImpl : public Overlay {
   std::map<PublicKeyHash, std::unique_ptr<CachedEncryptor>> encryptor_map_;
 
   struct PeerList {
+    static constexpr size_t max_peers_per_ipv4 = 10;
     td::DecTree<adnl::AdnlNodeIdShort, OverlayPeer> peers_;
+    std::map<td::uint32, size_t> admitted_per_ipv4_;
     size_t persistent_node_count_ = 0;
     td::DecTree<adnl::AdnlNodeIdShort, OverlayNode> pending_peers_;
 

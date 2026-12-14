@@ -80,7 +80,7 @@ class AdnlPeerPairImpl : public AdnlPeerPair {
 
   void alarm_query(AdnlQueryId id) override;
 
-  void get_peer_node(td::Promise<AdnlNode> promise) override;
+  void get_peer_node(bool cached_only, td::Promise<AdnlNode> promise) override;
 
   void update_dht_node(td::actor::ActorId<dht::Dht> dht_node) override {
     dht_node_ = dht_node;

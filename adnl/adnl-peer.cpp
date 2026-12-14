@@ -566,10 +566,16 @@ void AdnlPeerPairImpl::alarm_query(AdnlQueryId id) {
   out_queries_.erase(id);
 }
 
-void AdnlPeerPairImpl::get_peer_node(td::Promise<AdnlNode> promise) {
-  set_idle_mark(false);
+void AdnlPeerPairImpl::get_peer_node(bool cached_only, td::Promise<AdnlNode> promise) {
+  if (!cached_only) {
+    set_idle_mark(false);
+  }
   if (!peer_id_.empty() && !addr_list_.empty()) {
     promise.set_value(AdnlNode{peer_id_, addr_list_});
+    return;
+  }
+  if (cached_only) {
+    promise.set_error(td::Status::Error(ErrorCode::notready));
     return;
   }
   disable_dht_query_ = false;

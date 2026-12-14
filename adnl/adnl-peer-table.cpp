@@ -411,7 +411,16 @@ void AdnlPeerTableImpl::get_peer_node(AdnlNodeIdShort local_id, AdnlNodeIdShort 
   }
   auto &peer_info = peers_[peer_id];
   td::actor::send_closure(get_peer_pair(peer_id, peer_info, local_id, it2->second), &AdnlPeerPair::get_peer_node,
-                          std::move(promise));
+                          /* cached_only = */ false, std::move(promise));
+}
+
+void AdnlPeerTableImpl::get_cached_peer_node(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id,
+                                             td::Promise<AdnlNode> promise) {
+  if (auto *pair = get_peer_pair_if_exists(peer_id, local_id)) {
+    td::actor::send_closure(pair->actor, &AdnlPeerPair::get_peer_node, /* cached_only = */ true, std::move(promise));
+  } else {
+    promise.set_error(td::Status::Error(ErrorCode::notready));
+  }
 }
 
 void AdnlPeerTableImpl::register_channel(AdnlChannelIdShort id, AdnlNodeIdShort local_id,

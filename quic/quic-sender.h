@@ -34,6 +34,8 @@ class QuicSender : public adnl::AdnlSenderEx {
                      td::uint64 max_answer_size) override;
   void get_conn_ip_str(adnl::AdnlNodeIdShort l_id, adnl::AdnlNodeIdShort p_id,
                        td::Promise<td::string> promise) override;
+  void get_known_peer_ip_str(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id,
+                             td::Promise<td::string> promise) override;
 
   void set_quic_options(QuicServer::Options options);
   // Emergency lever: shed all untrusted connections and refuse new ones; trusted peers keep working.
