@@ -43,9 +43,9 @@
 #include "ton/ton-tl.hpp"
 #include "validator/stats-merger.h"
 
-#include "checksum.h"
 #include "fabric.h"
 #include "get-next-key-blocks.h"
+#include "git.h"
 #include "import-db-slice-local.hpp"
 #include "import-db-slice.hpp"
 #include "manager.h"
@@ -218,97 +218,58 @@ void ValidatorManagerImpl::got_next_masterchain_block(ReceivedBlock block, td::P
   run_apply_block_query(block.id, pp.move_as_ok(), block.id, actor_id(this), td::Timestamp::in(10.0), std::move(P));
 }
 
-td::actor::Task<> ValidatorManagerImpl::new_block_broadcast(BlockBroadcast broadcast, bool signatures_checked,
-                                                            BroadcastSource source) {
-  if (last_masterchain_state_.is_null() || !last_masterchain_block_handle_) {
-    co_return td::Status::Error(ErrorCode::notready, "node not started");
+td::Status ValidatorManagerImpl::check_need_generate_shard_block_description(BlockIdExt block_id,
+                                                                             CatchainSeqno cc_seqno) {
+  if (!last_masterchain_block_handle_ || !started_) {
+    return td::Status::Error(ErrorCode::notready, "not started");
   }
-  if (!need_monitor(broadcast.block_id.shard_full())) {
-    co_return td::Status::Error("not monitoring shard");
+  if (!shard_client_handle_ || shard_client_handle_->unix_time() <= (UnixTime)td::Clocks::system() - 60) {
+    return td::Status::Error(ErrorCode::notready, "out of sync");
   }
-  update_block_receive_stats(broadcast.block_id, BlockReceiveStats::from(source, /*is_candidate=*/false));
-  BlockIdExt block_id = broadcast.block_id;
-  auto sig_set = broadcast.sig_set;
-  co_await validate_block_broadcast(std::move(broadcast), signatures_checked);
-  if (!block_id.is_masterchain() && sig_set->is_final() && is_validator()) {
-    generate_shard_block_description(block_id, sig_set).start().detach();
+  auto it = shard_blocks_.find(ShardTopBlockDescriptionId{block_id.shard_full(), cc_seqno});
+  if (it != shard_blocks_.end() && block_id.id.seqno <= it->second.latest_desc->block_id().id.seqno) {
+    return td::Status::Error("duplicate shard block description (1)");
   }
-  co_return {};
-}
-
-td::actor::Task<> ValidatorManagerImpl::validate_block_broadcast(BlockBroadcast broadcast, bool signatures_checked) {
-  if (last_masterchain_state_.is_null() || !last_masterchain_block_handle_) {
-    co_return td::Status::Error(ErrorCode::notready, "node not started");
+  if (active_shard_block_desc_generation_.contains(block_id)) {
+    return td::Status::Error("duplicate shard block description (2)");
   }
-  if (!need_monitor(broadcast.block_id.shard_full())) {
-    co_return td::Status::Error("not monitoring shard");
-  }
-  BlockIdExt block_id = broadcast.block_id;
-  bool is_final = broadcast.sig_set->is_final();
-  CatchainSeqno cc_seqno = broadcast.sig_set->get_catchain_seqno();
-  auto [task, promise] = td::actor::StartedTask<>::make_bridge();
-  td::actor::create_actor<ValidateBroadcast>(PSTRING() << "broadcast" << block_id.id, std::move(broadcast),
-                                             last_masterchain_block_handle_, last_masterchain_state_,
-                                             last_known_key_block_handle_, actor_id(this), td::Timestamp::in(20.0),
-                                             std::move(promise), false, signatures_checked)
-      .release();
-  co_await std::move(task);
-  if (is_final) {
-    validated_accepted_block_broadcast(block_id, cc_seqno).start().detach();
-  }
-  co_return {};
-}
-
-void ValidatorManagerImpl::validate_block_broadcast_signatures(BlockBroadcast broadcast,
-                                                               td::Promise<td::Unit> promise) {
-  if (last_masterchain_state_.is_null() || !last_masterchain_block_handle_) {
-    promise.set_error(td::Status::Error(ErrorCode::notready, "node not started"));
-    return;
-  }
-  if (!need_monitor(broadcast.block_id.shard_full())) {
-    promise.set_error(td::Status::Error("not monitoring shard"));
-    return;
-  }
-  td::actor::create_actor<ValidateBroadcast>("broadcast-sigcheck", std::move(broadcast), last_masterchain_block_handle_,
-                                             last_masterchain_state_, last_known_key_block_handle_, actor_id(this),
-                                             td::Timestamp::in(2.0), std::move(promise), true)
-      .release();
-}
-
-td::actor::Task<> ValidatorManagerImpl::validated_accepted_block_broadcast(BlockIdExt block_id,
-                                                                           CatchainSeqno cc_seqno) {
-  if (!block_id.is_masterchain() && opts_->nonfinal_ls_queries_enabled() && shard_client_handle_ &&
-      shard_client_handle_->unix_time() > (UnixTime)td::Clocks::system() - 60) {
-    co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::wait_block_state_short, block_id, 0,
-                            td::Timestamp::in(60.0), true);
-  }
-  process_accepted_nonfinal_block(block_id, cc_seqno);
-  co_return td::Unit{};
+  return td::Status::OK();
 }
 
 td::actor::Task<> ValidatorManagerImpl::generate_shard_block_description(BlockIdExt block_id,
                                                                          Ref<block::BlockSignatureSet> sig_set) {
-  if (!shard_client_handle_ || shard_client_handle_->unix_time() <= (UnixTime)td::Clocks::system() - 60) {
-    VLOG(validator, INFO) << "Failed to generate shard block description for " << block_id << " : out of sync";
-    co_return {};
-  }
+  CatchainSeqno cc_seqno = sig_set->get_catchain_seqno();
+  CO_TRY(check_need_generate_shard_block_description(block_id, cc_seqno));
+  active_shard_block_desc_generation_.insert(block_id);
+  SCOPE_EXIT {
+    active_shard_block_desc_generation_.erase(block_id);
+  };
+
   ShardIdFull shard = block_id.shard_full();
   auto shard_desc =
       last_masterchain_state_->get_shard_from_config(ShardIdFull{shard.workchain, shard.shard | 1}, false);
   if (shard_desc.not_null() && shard_desc->top_block_id().seqno() >= block_id.seqno()) {
-    VLOG(validator, INFO) << "Don't generate shard block description for " << block_id << " : too old block";
-    co_return {};
+    co_return td::Status::Error("too old block");
   }
-  auto r_desc =
-      co_await validator::generate_shard_block_description(block_id, sig_set, td::Timestamp::in(30.0), actor_id(this))
-          .wrap();
-  if (r_desc.is_error()) {
-    VLOG(validator, WARNING) << "Failed to generate shard block description for " << block_id << " : "
-                             << r_desc.error();
-    co_return {};
-  }
+  auto data =
+      co_await validator::generate_shard_block_description(block_id, sig_set, td::Timestamp::in(300.0), actor_id(this))
+          .trace("generate");
   VLOG(validator, DEBUG) << "Generated shard block description for " << block_id;
-  new_shard_block_description_broadcast(block_id, sig_set->get_catchain_seqno(), r_desc.move_as_ok());
+
+  auto [task, promise] = td::actor::StartedTask<Ref<ShardTopBlockDescription>>::make_bridge();
+  run_validate_shard_block_description(std::move(data), last_masterchain_block_handle_, last_masterchain_state_,
+                                       actor_id(this), td::Timestamp::in(2.0), std::move(promise));
+  auto desc = co_await std::move(task).trace("validate");
+  VLOG(validator, DEBUG) << "Validated shard block description for " << block_id;
+
+  if (!desc->may_be_valid(last_masterchain_block_handle_, last_masterchain_state_)) {
+    co_return td::Status::Error("outdated shard block desc");
+  }
+  auto it = shard_blocks_.find(ShardTopBlockDescriptionId{desc->shard(), desc->catchain_seqno()});
+  if (it != shard_blocks_.end() && desc->block_id().id.seqno <= it->second.latest_desc->block_id().id.seqno) {
+    co_return td::Status::Error("duplicate shard block description");
+  }
+  shard_blocks_[ShardTopBlockDescriptionId{desc->block_id().shard_full(), desc->catchain_seqno()}].latest_desc = desc;
   co_return {};
 }
 
@@ -490,7 +451,8 @@ td::actor::Task<> ValidatorManagerImpl::new_external_message_broadcast(td::Buffe
 
 td::actor::Task<> ValidatorManagerImpl::new_external_message_query(td::BufferSlice data) {
   auto [message, wait_allow_broadcast] =
-      co_await td::actor::ask(ext_message_pool_, &ExtMessagePool::check_add_external_message, std::move(data), 0,
+      co_await td::actor::ask(ext_message_pool_, &ExtMessagePool::check_add_external_message, std::move(data),
+                              opts_->get_ext_message_pool_options()->local_ls_message_priority,
                               /* add_to_mempool = */ is_validator() || is_collator());
   new_external_message_query_cont(std::move(message), std::move(wait_allow_broadcast)).start().detach();
   co_return td::Unit{};
@@ -509,375 +471,231 @@ td::actor::Task<> ValidatorManagerImpl::new_external_message_query_cont(td::Ref<
   co_return td::Unit{};
 }
 
-void ValidatorManagerImpl::new_shard_block_description_broadcast(BlockIdExt block_id, CatchainSeqno cc_seqno,
-                                                                 td::BufferSlice data) {
-  if (!last_masterchain_block_handle_ || !started_) {
-    VLOG(validator, DEBUG) << "dropping shard block description broadcast: not inited";
-    return;
-  }
-  if (!is_validator() && !opts_->need_monitor(block_id.shard_full(), last_masterchain_state_)) {
-    return;
-  }
-  if (cached_checked_shard_block_descriptions_.contains(block_id)) {
-    VLOG(validator, DEBUG) << "dropping duplicate shard block description broadcast";
-    return;
-  }
-  auto it = shard_blocks_.find(ShardTopBlockDescriptionId{block_id.shard_full(), cc_seqno});
-  if (it != shard_blocks_.end() && block_id.id.seqno <= it->second.latest_desc->block_id().id.seqno) {
-    VLOG(validator, DEBUG) << "dropping duplicate shard block broadcast";
-    return;
-  }
-  auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<td::Ref<ShardTopBlockDescription>> R) {
-    if (R.is_error()) {
-      VLOG(validator, INFO) << "dropping invalid new shard block description: " << R.move_as_error();
-    } else {
-      td::actor::send_closure(SelfId, &ValidatorManagerImpl::add_shard_block_description, R.move_as_ok());
-    }
-  });
-  run_validate_shard_block_description(std::move(data), last_masterchain_block_handle_, last_masterchain_state_,
-                                       actor_id(this), td::Timestamp::in(2.0), std::move(P));
-}
-
-td::actor::Task<> ValidatorManagerImpl::new_block_candidate_broadcast(BlockIdExt block_id, CatchainSeqno cc_seqno,
-                                                                      td::BufferSlice data, BroadcastSource source) {
-  if (!last_masterchain_block_handle_) {
-    VLOG(validator, DEBUG) << "dropping top shard block broadcast: not inited";
-    co_return td::Unit{};
-  }
-  if (!need_monitor(block_id.shard_full())) {
-    VLOG(validator, DEBUG) << "dropping block candidate broadcast: not monitoring shard";
-    co_return td::Unit{};
-  }
-  update_block_receive_stats(block_id, BlockReceiveStats::from(source, /*is_candidate=*/true));
-  add_cached_block_data(block_id, data.clone());
-
-  if (opts_->nonfinal_ls_queries_enabled() && shard_client_handle_ &&
-      shard_client_handle_->unix_time() > (UnixTime)td::Clocks::system() - 60) {
-    auto handle = co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::get_block_handle, block_id, true);
-    Ref<BlockData> block = CO_TRY(create_block(block_id, std::move(data)));
-    co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::set_block_data, handle, std::move(block));
-    co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::wait_block_state, handle, 0, td::Timestamp::in(60.0),
-                            true);
-    VLOG(validator, DEBUG) << "Processed candidate broadcast " << block_id;
-    if (is_valid_nonfinal_group(block_id.shard_full(), cc_seqno)) {
-      NonfinalGroupInfo &info = nonfinal_info_[{block_id.shard_full(), cc_seqno}];
-      if (!info.last_accepted.is_valid() || info.last_accepted.seqno() < block_id.seqno()) {
-        if (!info.last_candidate.is_valid() || info.last_candidate.seqno() < block_id.seqno()) {
-          info.last_candidate = block_id;
-        }
-      }
-    }
-  }
-  if (!db_event_publisher_.empty() && is_valid_nonfinal_group(block_id.shard_full(), cc_seqno)) {
-    VLOG(validator, DEBUG) << "DB Event: blockCandidateReceived " << block_id;
-    td::actor::ask(db_event_publisher_, &DbEventPublisher::publish,
-                   create_tl_object<ton_api::db_event_blockCandidateReceived>(create_tl_block_id(block_id)))
-        .detach();
-  }
-  co_return td::Unit{};
-}
-
-static td::actor::Task<> check_finality_signatures(BlockIdExt block_id, Ref<block::BlockSignatureSet> sig_set,
-                                                   Ref<MasterchainState> mc_state) {
+static td::actor::Task<Ref<vm::Cell>> check_finality_signatures(BlockIdExt block_id,
+                                                                Ref<block::BlockSignatureSet> sig_set,
+                                                                Ref<MasterchainState> mc_state) {
   co_await td::actor::detach_from_actor();
-  auto try_val_set = [&](Ref<block::ValidatorSet> val_set) -> td::Status {
+  auto try_val_set = [&](Ref<block::ValidatorSet> val_set) -> td::Result<Ref<vm::Cell>> {
     if (val_set.is_null()) {
       return td::Status::Error("no validator set");
     }
+    Ref<vm::Cell> serialized;
     if (sig_set->is_final()) {
       TRY_STATUS(sig_set->check_signatures(val_set, block_id));
+      TRY_RESULT_ASSIGN(serialized, sig_set->serialize(val_set));
     } else {
       TRY_STATUS(sig_set->check_approve_signatures(val_set, block_id));
     }
-    return td::Status::OK();
+    return serialized;
   };
 
   auto mc_state_q = Ref<MasterchainStateQ>(mc_state);
   auto next_val_set = mc_state_q->get_next_validator_set(block_id.shard_full(), sig_set->get_catchain_seqno());
-  if (try_val_set(next_val_set).is_ok()) {
-    co_return {};
+  if (auto res = try_val_set(next_val_set); res.is_ok()) {
+    co_return res.move_as_ok();
   }
   auto val_set = mc_state_q->get_validator_set(block_id.shard_full(), sig_set->get_catchain_seqno());
-  CO_TRY(try_val_set(val_set));
-  co_return {};
+  co_return CO_TRY(try_val_set(val_set));
 }
 
-td::actor::Task<> ValidatorManagerImpl::new_block_finality_broadcast(BlockFinalityBroadcast finality,
-                                                                     BroadcastSource source) {
+td::actor::Task<> ValidatorManagerImpl::got_block_finality(BlockIdExt block_id, Ref<block::BlockSignatureSet> sig_set,
+                                                           BroadcastSource source) {
   if (!last_masterchain_block_handle_ || last_masterchain_state_.is_null()) {
-    VLOG(validator, DEBUG) << "dropping block finality broadcast: not inited";
-    co_return td::Unit{};
+    co_return td::Status::Error(ErrorCode::notready, "not inited");
   }
-  if (!need_monitor(finality.block_id.shard_full())) {
-    VLOG(validator, DEBUG) << "dropping block finality broadcast: not monitoring shard";
-    co_return td::Unit{};
+  if (sig_set.is_null()) {
+    co_return td::Status::Error(ErrorCode::protoviolation, "no signatures");
   }
-  if (finality.sig_set.is_null()) {
-    VLOG(validator, WARNING) << "dropping block finality broadcast without signatures: " << finality.block_id;
-    co_return td::Unit{};
-  }
-  if (finality.block_id.is_masterchain() && !finality.sig_set->is_final()) {
-    VLOG(validator, WARNING) << "dropping masterchain block finality broadcast with non-final signatures: "
-                             << finality.block_id;
-    co_return td::Unit{};
+  if (block_id.is_masterchain() && !sig_set->is_final()) {
+    co_return td::Status::Error(ErrorCode::protoviolation, "non-final signatures for masterchain");
   }
 
-  auto cached = pending_block_finality_.get_if_exists(finality.block_id, false);
-  if (cached && cached->sig_set->is_final() >= finality.sig_set->is_final()) {
+  if (auto cached = pending_block_finality_.get_if_exists(block_id, false);
+      cached && cached->sig_set->is_final() >= sig_set->is_final()) {
     co_return {};
   }
-  auto S = co_await check_finality_signatures(finality.block_id, finality.sig_set, last_masterchain_state_).wrap();
-  if (S.is_error()) {
-    VLOG(validator, WARNING) << "dropping block finality broadcast: " << S.move_as_error();
+  bool need_shard_block_description =
+      !block_id.is_masterchain() && sig_set->is_final() && is_validator() &&
+      check_need_generate_shard_block_description(block_id, sig_set->get_catchain_seqno()).is_ok();
+  bool process_nonfinal = sig_set->is_final() && !block_id.is_masterchain() && opts_->nonfinal_ls_queries_enabled() &&
+                          shard_client_handle_ &&
+                          shard_client_handle_->unix_time() > (UnixTime)td::Clocks::system() - 60;
+  co_await check_pending_block_needed(block_id,
+                                      /* check_block_received = */ !need_shard_block_description && !process_nonfinal);
+  auto serialized_final = co_await check_finality_signatures(block_id, sig_set, last_masterchain_state_);
+  if (need_shard_block_description) {
+    td::actor::send_closure(actor_id(this), &ValidatorManagerImpl::generate_shard_block_description, block_id, sig_set,
+                            [block_id](td::Result<> R) {
+                              if (R.is_error()) {
+                                VLOG(validator, DEBUG) << "Generate shard block description for " << block_id << " : "
+                                                       << R.move_as_error();
+                              }
+                            });
+  }
+  if (process_nonfinal) {
+    process_accepted_nonfinal_block(block_id, sig_set->get_catchain_seqno()).start().detach_silent();
+  }
+  co_await check_pending_block_needed(block_id, /* check_block_received = */ true);
+
+  if (auto cached = pending_block_finality_.get_if_exists(block_id, false);
+      cached && cached->sig_set->is_final() >= sig_set->is_final()) {
     co_return {};
   }
-  if (!finality.block_id.is_masterchain() && finality.sig_set->is_final() && is_validator()) {
-    generate_shard_block_description(finality.block_id, finality.sig_set).start().detach();
+  if (is_validator() && !block_id.is_masterchain() && !global_balance_calculator_.empty()) {
+    td::actor::send_closure(global_balance_calculator_, &GlobalBalanceCalculator::on_new_shard_block, block_id);
   }
-  pending_block_finality_.put(finality.block_id, PendingBlockFinality{std::move(finality.sig_set), source});
-  try_process_pending_block_finality(finality.block_id);
+  pending_block_finality_.put(block_id, PendingBlockFinality{sig_set, serialized_final, source});
+  try_process_pending_block_finality(block_id).start().detach();
+
   co_return td::Unit{};
 }
 
-void ValidatorManagerImpl::add_shard_block_description(td::Ref<ShardTopBlockDescription> desc) {
-  for (const BlockIdExt &block_id : desc->get_chain_blocks()) {
-    if (cached_checked_shard_block_descriptions_.put(block_id, td::Unit())) {
-      if (cached_block_data_.contains(block_id)) {
-        wait_block_data_short(block_id, 0, td::Timestamp::in(60.0), [id = block_id](td::Result<td::Ref<BlockData>> R) {
-          if (R.is_error()) {
-            LOG(WARNING) << "Failed to store block data from cache for new shard block description " << id << " : "
-                         << R.move_as_error();
-          }
-        });
-      }
-    }
+td::actor::Task<> ValidatorManagerImpl::check_pending_block_needed(BlockIdExt block_id, bool check_block_received) {
+  if (last_masterchain_state_.is_null() || shard_client_state_.is_null()) {
+    co_return td::Status::Error(ErrorCode::notready, "not inited");
   }
-  if (!desc->may_be_valid(last_masterchain_block_handle_, last_masterchain_state_)) {
-    return;
+  if (!block_id.is_valid_ext()) {
+    co_return td::Status::Error(ErrorCode::protoviolation, "bad block id");
   }
-  for (auto &[_, actor] : shard_block_retainers_) {
-    td::actor::send_closure(actor, &ShardBlockRetainer::new_shard_block_description, desc);
+  if (!need_monitor(block_id.shard_full())) {
+    co_return td::Status::Error("not monitoring shard");
   }
-  if (!is_validator() && !opts_->nonfinal_ls_queries_enabled()) {
-    return;
-  }
-  auto it = shard_blocks_.find(ShardTopBlockDescriptionId{desc->shard(), desc->catchain_seqno()});
-  if (it != shard_blocks_.end() && desc->block_id().id.seqno <= it->second.latest_desc->block_id().id.seqno) {
-    VLOG(validator, DEBUG) << "dropping duplicate shard block broadcast";
-    return;
-  }
-  shard_blocks_[ShardTopBlockDescriptionId{desc->block_id().shard_full(), desc->catchain_seqno()}].latest_desc = desc;
-  VLOG(validator, DEBUG) << "new shard block descr for " << desc->block_id();
-  if (!shard_client_handle_ || shard_client_handle_->unix_time() <= (UnixTime)td::Clocks::system() - 60) {
-    return;
-  }
-  if (need_monitor(desc->block_id().shard_full())) {
-    ShardIdFull shard = desc->shard();
-    shard.shard |= 1;
-    auto top_block = last_masterchain_state_->get_shard_from_config(shard, false);
-    if (top_block.not_null() && desc->block_id().seqno() > top_block->top_block_id().seqno() + 20) {
-      VLOG(validator, DEBUG) << "new shard block descr for " << desc->block_id().id
-                             << " is too new: last known shard block is " << top_block->top_block_id().id;
-    } else {
-      auto P = td::PromiseCreator::lambda([block_id = desc->block_id(), cc_seqno = desc->catchain_seqno(),
-                                           SelfId = actor_id(this)](td::Result<td::Ref<ShardState>> R) {
-        if (R.is_error()) {
-          auto S = R.move_as_error();
-          if (S.code() != ErrorCode::timeout && S.code() != ErrorCode::notready) {
-            VLOG(validator, INFO) << "failed to get shard state: " << S;
-          } else {
-            VLOG(validator, DEBUG) << "failed to get shard state: " << S;
-          }
-          return;
-        }
-        td::actor::send_closure(SelfId, &ValidatorManagerImpl::process_accepted_nonfinal_block, block_id, cc_seqno);
-      });
-      wait_block_state_short(desc->block_id(), 0, td::Timestamp::in(60.0), true, std::move(P));
-    }
-  }
-  if (validating_masterchain()) {
-    td::MultiPromise mp;
-    auto ig = mp.init_guard();
-    preload_msg_queue_to_masterchain(desc, ig.get_promise());
-    wait_verify_shard_blocks({desc->block_id()}, ig.get_promise().wrap([desc](td::Unit) {
-      VLOG(validator, DEBUG) << "verified top shard block " << desc->block_id();
-      return td::Unit{};
-    }));
-    ig.add_promise([SelfId = actor_id(this), desc](td::Result<td::Unit> R) mutable {
-      if (R.is_error()) {
-        VLOG(validator, DEBUG) << "shard block description: " << R.move_as_error();
-        return;
-      }
-      td::actor::send_closure(SelfId, &ValidatorManagerImpl::set_shard_block_description_ready, std::move(desc));
-    });
-  }
-}
-
-void ValidatorManagerImpl::preload_msg_queue_to_masterchain(td::Ref<ShardTopBlockDescription> desc,
-                                                            td::Promise<td::Unit> promise) {
-  if (!validating_masterchain()) {
-    promise.set_error(td::Status::Error("not validating masterchain"));
-    return;
-  }
-  auto id = ShardTopBlockDescriptionId{desc->block_id().shard_full(), desc->catchain_seqno()};
-  auto it = shard_blocks_.find(id);
-  if (it == shard_blocks_.end() ||
-      (it->second.ready_desc.not_null() && it->second.ready_desc->block_id().seqno() >= desc->block_id().seqno())) {
-    promise.set_error(td::Status::Error("shard block description is outdated"));
-    return;
-  }
-  wait_neighbor_msg_queue_proofs(
-      ShardIdFull{masterchainId}, {desc->block_id()}, td::Timestamp::in(10.0),
-      [=, SelfId = actor_id(this), retry_at = td::Timestamp::in(1.0),
-       promise = std::move(promise)](td::Result<std::map<BlockIdExt, td::Ref<OutMsgQueueProof>>> R) mutable {
-        if (R.is_error()) {
-          delay_action(
-              [=, promise = std::move(promise)]() mutable {
-                td::actor::send_closure(SelfId, &ValidatorManagerImpl::preload_msg_queue_to_masterchain, desc,
-                                        std::move(promise));
-              },
-              retry_at);
-          return;
-        }
-        auto res = R.move_as_ok();
-        auto &queue = res[desc->block_id()];
-        CHECK(queue.not_null());
-        td::actor::send_closure(SelfId, &ValidatorManagerImpl::loaded_msg_queue_to_masterchain, desc, std::move(queue),
-                                std::move(promise));
-      });
-}
-
-void ValidatorManagerImpl::loaded_msg_queue_to_masterchain(td::Ref<ShardTopBlockDescription> desc,
-                                                           td::Ref<OutMsgQueueProof> res,
-                                                           td::Promise<td::Unit> promise) {
-  VLOG(validator, DEBUG) << "loaded out msg queue to masterchain from " << desc->block_id();
-  cached_msg_queue_to_masterchain_[desc->block_id()] = std::move(res);
-  promise.set_value(td::Unit());
-}
-
-void ValidatorManagerImpl::set_shard_block_description_ready(td::Ref<ShardTopBlockDescription> desc) {
-  if (!desc->may_be_valid(last_masterchain_block_handle_, last_masterchain_state_)) {
-    return;
-  }
-  auto id = ShardTopBlockDescriptionId{desc->block_id().shard_full(), desc->catchain_seqno()};
-  auto it = shard_blocks_.find(id);
-  if (it == shard_blocks_.end()) {
-    return;
-  }
-  auto &info = it->second;
-  if (info.ready_desc.is_null() || info.ready_desc->block_id().seqno() < desc->block_id().seqno()) {
-    VLOG(validator, DEBUG) << "top shard block description is ready: " << desc->block_id();
-    info.ready_desc = desc;
-  }
-}
-
-void ValidatorManagerImpl::add_cached_block_data(BlockIdExt block_id, td::BufferSlice data) {
   if (block_id.is_masterchain()) {
-    td::BufferSlice &block_data = cached_masterchain_block_candidates_.get(block_id);
-    if (!block_data.empty()) {
-      return;
+    if (block_id.seqno() <= last_masterchain_seqno_) {
+      co_return td::Status::Error("too old");
     }
-    block_data = std::move(data);
-    try_process_pending_block_finality(block_id);
-    return;
+  } else {
+    ShardIdFull shard = block_id.shard_full();
+    shard.shard |= 1;
+    auto desc = shard_client_state_->get_shard_from_config(shard, false);
+    if (desc.not_null() && block_id.seqno() <= desc->top_block_id().seqno()) {
+      co_return td::Status::Error("too old");
+    }
   }
-  td::BufferSlice &block_data = cached_block_data_.get(block_id);
-  if (!block_data.empty()) {
-    return;
-  }
-  block_data = std::move(data);
-  {
-    auto it = wait_block_data_.find(block_id);
-    if (it != wait_block_data_.end()) {
-      auto r_block = create_block(ReceivedBlock{block_id, block_data.clone()});
-      if (r_block.is_ok()) {
-        td::actor::send_closure(it->second.actor_, &WaitBlockData::loaded_block_data, r_block.move_as_ok());
-      } else {
-        LOG(WARNING) << "Failed to parse cached block " << block_id << " : " << r_block.move_as_error();
+  if (check_block_received) {
+    auto r_handle =
+        co_await td::actor::ask(actor_id(this), &ValidatorManager::get_block_handle, block_id, false).wrap();
+    if (r_handle.is_ok()) {
+      auto handle = r_handle.move_as_ok();
+      if (handle->received() && (handle->inited_proof() || handle->inited_proof_link())) {
+        co_return td::Status::Error("block already in db");
       }
     }
   }
-  {
-    auto it = wait_state_.find(block_id);
-    if (it != wait_state_.end()) {
-      // Proof link is not ready at this point, but this will force WaitBlockState to redo send_get_proof_link_request
-      td::actor::send_closure(it->second.actor_, &WaitBlockState::after_get_proof_link);
-    }
-  }
-
-  if (cached_checked_shard_block_descriptions_.contains(block_id)) {
-    wait_block_data_short(block_id, 0, td::Timestamp::in(60.0), [id = block_id](td::Result<td::Ref<BlockData>> R) {
-      if (R.is_error()) {
-        LOG(WARNING) << "Failed to store block data from cache for checked shard block description " << id << " : "
-                     << R.move_as_error();
-      }
-    });
-  }
-  try_process_pending_block_finality(block_id);
+  co_return {};
 }
 
-void ValidatorManagerImpl::try_process_pending_block_finality(BlockIdExt block_id) {
-  auto candidate = block_id.is_masterchain() ? cached_masterchain_block_candidates_.get_if_exists(block_id)
-                                             : cached_block_data_.get_if_exists(block_id);
+td::actor::Task<> ValidatorManagerImpl::add_cached_block_data(BlockIdExt block_id, CatchainSeqno cc_seqno,
+                                                              td::BufferSlice data, BroadcastSource source) {
+  if (last_masterchain_state_.is_null() || !last_masterchain_block_handle_) {
+    co_return td::Status::Error(ErrorCode::notready, "not started");
+  }
+  update_block_receive_stats(block_id, BlockReceiveStats::from(source, /*is_candidate=*/true));
+  co_await check_pending_block_needed(block_id);
+  if (cached_block_data_.contains(block_id)) {
+    co_return {};
+  }
+  VLOG(validator, DEBUG) << "Add cached block data " << block_id;
+  cached_block_data_.put(block_id, data.clone());
+  if (!block_id.is_masterchain()) {
+    {
+      auto it = wait_block_data_.find(block_id);
+      if (it != wait_block_data_.end()) {
+        td::actor::send_closure(it->second.actor_, &WaitBlockData::loaded_data, ReceivedBlock{block_id, data.clone()},
+                                true);
+      }
+    }
+    {
+      auto it = wait_state_.find(block_id);
+      if (it != wait_state_.end()) {
+        // Proof link is not ready at this point, but this will force WaitBlockState to redo send_get_proof_link_request
+        td::actor::send_closure(it->second.actor_, &WaitBlockState::after_get_proof_link);
+      }
+    }
+  }
+
+  try_process_pending_block_finality(block_id).start().detach();
+
+  if (!block_id.is_masterchain()) {
+    if (opts_->nonfinal_ls_queries_enabled() && shard_client_handle_ &&
+        shard_client_handle_->unix_time() > (UnixTime)td::Clocks::system() - 60) {
+      auto handle = co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::get_block_handle, block_id, true);
+      Ref<BlockData> block = CO_TRY(create_block(block_id, std::move(data)));
+      co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::set_block_data, handle, std::move(block));
+      co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::wait_block_state, handle, 0,
+                              td::Timestamp::in(60.0), true);
+      if (is_valid_nonfinal_group(block_id.shard_full(), cc_seqno)) {
+        NonfinalGroupInfo &info = nonfinal_info_[{block_id.shard_full(), cc_seqno}];
+        if (!info.last_accepted.is_valid() || info.last_accepted.seqno() < block_id.seqno()) {
+          if (!info.last_candidate.is_valid() || info.last_candidate.seqno() < block_id.seqno()) {
+            info.last_candidate = block_id;
+          }
+        }
+      }
+    }
+    if (!db_event_publisher_.empty() && is_valid_nonfinal_group(block_id.shard_full(), cc_seqno)) {
+      VLOG(validator, DEBUG) << "DB Event: blockCandidateReceived " << block_id;
+      td::actor::ask(db_event_publisher_, &DbEventPublisher::publish,
+                     create_tl_object<ton_api::db_event_blockCandidateReceived>(create_tl_block_id(block_id)))
+          .detach();
+    }
+  }
+  co_return {};
+}
+
+td::actor::Task<> ValidatorManagerImpl::try_process_pending_block_finality(BlockIdExt block_id) {
+  auto R = co_await try_process_pending_block_finality_inner(block_id).wrap();
+  if (R.is_error()) {
+    VLOG(validator, WARNING) << "Processing pending block finality for " << block_id << " : " << R.move_as_error();
+  }
+  co_return {};
+}
+
+static td::actor::Task<BlockBroadcast> create_broadcast(BlockIdExt block_id, td::BufferSlice data,
+                                                        Ref<block::BlockSignatureSet> signatures,
+                                                        Ref<vm::Cell> serialized_signatures) {
+  co_await td::actor::detach_from_actor();
+  Ref<BlockData> block = CO_TRY(create_block(block_id, data.clone()));
+  td::BufferSlice proof = CO_TRY(
+      block_id.is_masterchain() ? WaitBlockData::generate_proof(block_id, block->root_cell(), serialized_signatures)
+                                : WaitBlockData::generate_proof_link(block_id, block->root_cell()));
+  co_return BlockBroadcast{block_id, std::move(signatures), std::move(data), std::move(proof)};
+}
+
+td::actor::Task<> ValidatorManagerImpl::try_process_pending_block_finality_inner(BlockIdExt block_id) {
+  if (last_masterchain_state_.is_null() || !last_masterchain_block_handle_) {
+    co_return td::Status::Error(ErrorCode::notready, "not inited");
+  }
+  auto candidate = cached_block_data_.get_if_exists(block_id);
   auto finality = pending_block_finality_.get_if_exists(block_id);
   if (candidate == nullptr || finality == nullptr) {
-    return;
+    co_return {};
   }
-  if (last_masterchain_state_.is_null()) {
-    return;
-  }
-
-  auto data = candidate->clone();
-  auto block = create_block(block_id, data.clone());
-  if (block.is_error()) {
-    VLOG(validator, WARNING) << "failed to parse pending block candidate " << block_id << ": " << block.move_as_error();
-    if (block_id.is_masterchain()) {
-      cached_masterchain_block_candidates_.erase(block_id);
-    } else {
-      cached_block_data_.erase(block_id);
-    }
-    return;
-  }
-
-  td::Result<td::BufferSlice> proof =
-      block_id.is_masterchain()
-          ? WaitBlockData::generate_proof(block_id, block.ok()->root_cell(), finality->sig_set, last_masterchain_state_)
-          : WaitBlockData::generate_proof_link(block_id, block.ok()->root_cell());
-  if (proof.is_error()) {
-    auto error = proof.move_as_error();
-    if (error.code() == ErrorCode::notready) {
-      VLOG(validator, DEBUG) << "failed to create pending block proof for " << block_id << ": " << error;
-    } else {
-      VLOG(validator, WARNING) << "failed to create pending block proof for " << block_id << ": " << error;
-      if (block_id.is_masterchain()) {
-        cached_masterchain_block_candidates_.erase(block_id);
-      } else {
-        cached_block_data_.erase(block_id);
-      }
-    }
-    return;
-  }
-
-  auto sig_set = finality->sig_set;
+  VLOG(validator, DEBUG) << "Processing pending block finality for " << block_id;
+  td::BufferSlice data = candidate->clone();
+  auto signatures = finality->sig_set;
+  auto serialized_signatures = finality->serialized;  // non-null if is_final
   auto finality_source = finality->source;
-  if (block_id.is_masterchain()) {
-    cached_masterchain_block_candidates_.erase(block_id);
-  }
+  cached_block_data_.erase(block_id);
   pending_block_finality_.erase(block_id);
-  BlockBroadcast broadcast{block_id, std::move(sig_set), std::move(data), proof.move_as_ok()};
   update_block_receive_stats(block_id, BlockReceiveStats::from_candidate_finality(finality_source));
-  td::actor::send_closure(
-      actor_id(this), &ValidatorManagerImpl::validate_block_broadcast, std::move(broadcast),
-      /* signatures_checked = */ true, [block_id](td::Result<td::Unit> R) mutable {
-        if (R.is_error()) {
-          auto error = R.move_as_error();
-          if (error.code() == ErrorCode::notready || error.code() == ErrorCode::timeout) {
-            VLOG(validator, DEBUG) << "dropped pending block finality broadcast for " << block_id << ": " << error;
-          } else {
-            VLOG(validator, INFO) << "dropped pending block finality broadcast for " << block_id << ": " << error;
-          }
-        }
-      });
+
+  if (!active_broadcast_checks_.insert(block_id).second) {
+    VLOG(validator, DEBUG) << "Dropping duplicate candidate+finality for " << block_id;
+    co_return {};
+  }
+  SCOPE_EXIT {
+    active_broadcast_checks_.erase(block_id);
+  };
+  BlockBroadcast broadcast = co_await create_broadcast(block_id, std::move(data), signatures, serialized_signatures);
+  auto [task, promise] = td::actor::StartedTask<>::make_bridge();
+  td::actor::create_actor<ValidateBroadcast>(PSTRING() << "broadcast" << block_id.id, std::move(broadcast),
+                                             last_masterchain_block_handle_, last_masterchain_state_,
+                                             last_known_key_block_handle_, actor_id(this), td::Timestamp::in(20.0),
+                                             std::move(promise), /* signatures_checked = */ true)
+      .release();
+  co_await std::move(task);
+  co_return {};
 }
 
 void ValidatorManagerImpl::add_ext_server_id(adnl::AdnlNodeIdShort id) {
@@ -1072,9 +890,6 @@ void ValidatorManagerImpl::wait_neighbor_msg_queue_proofs(
   if (dst_shard.is_masterchain()) {
     // We spit queries for masterchain {dst_shard, {block_1, ..., block_n}} into separate queries
     // {dst_shard, {block_1}}, ..., {dst_shard, {block_n}}
-    // Also, use cache.
-    // This is performed here and not in OutMsgQueueImporter because it's important to use
-    // cached_msg_queue_to_masterchain_, which is related to the current list of shard block descriptions
     class Worker : public td::actor::Actor {
      public:
       Worker(size_t pending, td::Promise<std::map<BlockIdExt, td::Ref<OutMsgQueueProof>>> promise)
@@ -1108,11 +923,6 @@ void ValidatorManagerImpl::wait_neighbor_msg_queue_proofs(
     };
     auto worker = td::actor::create_actor<Worker>("queueworker", blocks.size(), std::move(promise)).release();
     for (const BlockIdExt &block : blocks) {
-      auto it = cached_msg_queue_to_masterchain_.find(block);
-      if (it != cached_msg_queue_to_masterchain_.end()) {
-        td::actor::send_closure(worker, &Worker::on_result, it->second);
-        continue;
-      }
       td::actor::send_closure(out_msg_queue_importer_, &OutMsgQueueImporter::get_neighbor_msg_queue_proofs, dst_shard,
                               std::vector<BlockIdExt>{1, block}, timeout,
                               [=](td::Result<std::map<BlockIdExt, td::Ref<OutMsgQueueProof>>> R) {
@@ -1170,24 +980,6 @@ void ValidatorManagerImpl::wait_block_state_merge(BlockIdExt left_id, BlockIdExt
   td::actor::create_actor<WaitBlockStateMerge>(PSTRING() << "merge" << left_id.id << "." << right_id, left_id, right_id,
                                                priority, actor_id(this), timeout, std::move(promise))
       .release();
-}
-
-void ValidatorManagerImpl::wait_state_by_prev_blocks(BlockIdExt block_id, std::vector<BlockIdExt> prev_blocks,
-                                                     td::Promise<td::Ref<ShardState>> promise) {
-  if (prev_blocks.empty() || prev_blocks.size() > 2) {
-    promise.set_error(td::Status::Error("invalid prev blocks count for state request"));
-    return;
-  }
-
-  if (prev_blocks.size() == 1) {
-    LOG(DEBUG) << "Requesting state for single prev block " << prev_blocks[0] << " for " << block_id;
-    wait_block_state_short(prev_blocks[0], 0, td::Timestamp::in(10.0), false, std::move(promise));
-    return;
-  }
-
-  LOG(DEBUG) << "Requesting merged state for prev blocks " << prev_blocks[0] << " and " << prev_blocks[1] << " for "
-             << block_id;
-  wait_block_state_merge(prev_blocks[0], prev_blocks[1], 0, td::Timestamp::in(10.0), std::move(promise));
 }
 
 void ValidatorManagerImpl::wait_prev_block_state(BlockHandle handle, td::uint32 priority, td::Timestamp timeout,
@@ -1318,18 +1110,16 @@ void ValidatorManagerImpl::get_shard_blocks_for_collator(
     BlockIdExt masterchain_block_id, td::Promise<std::vector<td::Ref<ShardTopBlockDescription>>> promise) {
   std::vector<td::Ref<ShardTopBlockDescription>> v;
   for (auto &b : shard_blocks_) {
-    if (b.second.ready_desc.is_null()) {
+    if (b.second.latest_desc.is_null()) {
       continue;
     }
-    v.push_back(b.second.ready_desc);
+    v.push_back(b.second.latest_desc);
   }
   promise.set_value(std::move(v));
 }
 
-void ValidatorManagerImpl::complete_external_messages(std::vector<ExtMessage::Hash> to_delay,
-                                                      std::vector<ExtMessage::Hash> to_delete) {
-  td::actor::send_closure(ext_message_pool_, &ExtMessagePool::complete_external_messages, std::move(to_delay),
-                          std::move(to_delete));
+void ValidatorManagerImpl::complete_external_messages(std::vector<ExtMessage::Hash> to_delete) {
+  td::actor::send_closure(ext_message_pool_, &ExtMessagePool::complete_external_messages, std::move(to_delete));
 }
 
 void ValidatorManagerImpl::cleanup_applied_external_messages(BlockHandle handle, td::Ref<BlockData> block) {
@@ -1376,9 +1166,11 @@ void ValidatorManagerImpl::get_shard_state_from_db_short(BlockIdExt block_id,
 }
 
 void ValidatorManagerImpl::get_cached_candidate_data(BlockIdExt id, td::Promise<td::BufferSlice> promise) {
-  if (auto cached = cached_block_data_.get_if_exists(id, false)) {
-    promise.set_result(cached->clone());
-    return;
+  if (!id.is_masterchain()) {
+    if (auto cached = cached_block_data_.get_if_exists(id, false)) {
+      promise.set_result(cached->clone());
+      return;
+    }
   }
   promise.set_error(td::Status::Error("not found"));
 }
@@ -1587,7 +1379,7 @@ void ValidatorManagerImpl::store_zero_state_file(BlockIdExt block_id, td::Buffer
 }
 
 void ValidatorManagerImpl::set_block_data(BlockHandle handle, td::Ref<BlockData> data, td::Promise<td::Unit> promise) {
-  auto P = td::PromiseCreator::lambda([SelfId = actor_id(this), data, handle,
+  auto P = td::PromiseCreator::lambda([SelfId = actor_id(this), handle,
                                        promise = std::move(promise)](td::Result<td::Unit> R) mutable {
     if (R.is_error()) {
       promise.set_error(R.move_as_error());
@@ -1654,12 +1446,6 @@ void ValidatorManagerImpl::set_next_block(BlockIdExt block_id, BlockIdExt next, 
   get_block_handle(block_id, true, std::move(P));
 }
 
-void ValidatorManagerImpl::cache_block_candidate(BlockCandidate candidate, td::Promise<td::Unit> promise) {
-  update_block_receive_stats(candidate.id, BlockSource::candidate_stored);
-  add_cached_block_data(candidate.id, std::move(candidate.data));
-  promise.set_value(td::Unit{});
-}
-
 void ValidatorManagerImpl::send_block_candidate_broadcast(BlockIdExt id, CatchainSeqno cc_seqno,
                                                           td::uint32 validator_set_hash, td::BufferSlice data,
                                                           int mode) {
@@ -1693,6 +1479,8 @@ void ValidatorManagerImpl::written_handle(BlockHandle handle, td::Promise<td::Un
     if (it != wait_block_data_.end()) {
       td::actor::send_closure(it->second.actor_, &WaitBlockData::force_read_from_db);
     }
+    cached_block_data_.erase(handle->id());
+    pending_block_finality_.erase(handle->id());
   }
   if (inited_state && inited_proof) {
     auto it = wait_state_.find(handle->id());
@@ -1950,9 +1738,11 @@ void ValidatorManagerImpl::get_shard_client_state_block(
 }
 
 td::actor::Task<ReceivedBlock> ValidatorManagerImpl::send_get_block_request(BlockIdExt id, td::uint32 priority) {
-  if (auto cached = cached_block_data_.get_if_exists(id, false)) {
-    LOG(DEBUG) << "send_get_block_request: got result from block data cache for " << id;
-    co_return ReceivedBlock{id, cached->clone()};
+  if (!id.is_masterchain()) {
+    if (auto cached = cached_block_data_.get_if_exists(id, false)) {
+      VLOG(validator, DEBUG) << "send_get_block_request: got result from block data cache for " << id;
+      co_return ReceivedBlock{id, cached->clone()};
+    }
   }
   auto [task, promise] = td::actor::StartedTask<ReceivedBlock>::make_bridge();
   callback_->download_block(id, priority, td::Timestamp::in(10.0), std::move(promise));
@@ -1983,11 +1773,17 @@ void ValidatorManagerImpl::send_get_block_proof_link_request(BlockIdExt block_id
   if (!block_id.is_masterchain()) {
     if (auto cached = cached_block_data_.get_if_exists(block_id, false)) {
       // Proof link can be created from the cached block data
-      LOG(DEBUG) << "send_get_block_proof_link_request: creating proof link from cached block data for " << block_id;
-      TRY_RESULT_PROMISE_PREFIX(promise, block_root, vm::std_boc_deserialize(*cached), "failed to create proof link: ");
-      TRY_RESULT_PROMISE_PREFIX(promise, proof_link, WaitBlockData::generate_proof_link(block_id, block_root),
-                                "failed to create proof link: ");
-      promise.set_result(std::move(proof_link));
+      VLOG(validator, DEBUG) << "send_get_block_proof_link_request: creating proof link from cached block data for "
+                             << block_id;
+      delay_action(
+          [block_id, data = cached->clone(), promise = std::move(promise)]() mutable {
+            TRY_RESULT_PROMISE_PREFIX(promise, block_root, vm::std_boc_deserialize(data),
+                                      "failed to create proof link: ");
+            TRY_RESULT_PROMISE_PREFIX(promise, proof_link, WaitBlockData::generate_proof_link(block_id, block_root),
+                                      "failed to create proof link: ");
+            promise.set_result(std::move(proof_link));
+          },
+          td::Timestamp::now());
       return;
     }
   }
@@ -1999,27 +1795,7 @@ void ValidatorManagerImpl::send_get_next_key_blocks_request(BlockIdExt block_id,
   callback_->get_next_key_blocks(block_id, td::Timestamp::in(10.0), std::move(promise));
 }
 
-void ValidatorManagerImpl::send_top_shard_block_description(td::Ref<ShardTopBlockDescription> desc) {
-  if (!resend_shard_blocks_at_) {
-    resend_shard_blocks_at_ = td::Timestamp::in(td::Random::fast(0, 100) * 0.01 + 2.0);
-    alarm_timestamp().relax(resend_shard_blocks_at_);
-  }
-  auto it = out_shard_blocks_.find(ShardTopBlockDescriptionId{desc->block_id().shard_full(), desc->catchain_seqno()});
-  if (it != out_shard_blocks_.end() && desc->block_id().id.seqno <= it->second->block_id().id.seqno) {
-    VLOG(validator, DEBUG) << "dropping duplicate top block description";
-  } else {
-    out_shard_blocks_[ShardTopBlockDescriptionId{desc->block_id().shard_full(), desc->catchain_seqno()}] = desc;
-    callback_->send_shard_block_info(desc->block_id(), desc->catchain_seqno(), desc->serialize());
-    add_shard_block_description(desc);
-  }
-}
-
-void ValidatorManagerImpl::send_block_broadcast(BlockBroadcast broadcast, int mode) {
-  callback_->send_broadcast(std::move(broadcast), mode);
-}
-
 void ValidatorManagerImpl::send_block_finality_broadcast(BlockFinalityBroadcast finality, int mode) {
-  new_block_finality_broadcast(finality.clone(), BroadcastSource::consensus_overlay).start().detach();
   callback_->send_block_finality_broadcast(std::move(finality), mode);
 }
 
@@ -2143,6 +1919,7 @@ void ValidatorManagerImpl::start_up() {
       "extmessagecleanup", ext_message_pool_.get(), actor_id(this));
   td::mkdir(db_root_ + "/tmp/").ensure();
   td::mkdir(db_root_ + "/catchains/").ensure();
+  validator_registry_watcher_ = ValidatorRegistryWatcher::create(actor_id(this), keyring_, adnl_);
 
   auto Q =
       td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<td::actor::ActorOwn<adnl::AdnlExtServer>> R) {
@@ -2268,7 +2045,7 @@ td::actor::Task<> ValidatorManagerImpl::finish_start_up() {
 
   serializer_ =
       td::actor::create_actor<AsyncStateSerializer>("serializer", last_key_block_handle_->id(), opts_, actor_id(this));
-  td::actor::send_closure(serializer_, &AsyncStateSerializer::update_last_known_key_block_ts,
+  td::actor::send_closure(serializer_, &AsyncStateSerializer::update_last_known_key_block, last_key_block_handle_->id(),
                           last_key_block_handle_->unix_time());
 
   if (last_masterchain_block_handle_->inited_next_left()) {
@@ -2450,8 +2227,8 @@ void ValidatorManagerImpl::new_masterchain_block() {
       callback_->new_key_block(last_key_block_handle_);
     }
     if (!serializer_.empty()) {
-      td::actor::send_closure(serializer_, &AsyncStateSerializer::update_last_known_key_block_ts,
-                              last_key_block_handle_->unix_time());
+      td::actor::send_closure(serializer_, &AsyncStateSerializer::update_last_known_key_block,
+                              last_key_block_handle_->id(), last_key_block_handle_->unix_time());
     }
   }
 
@@ -2463,17 +2240,9 @@ void ValidatorManagerImpl::new_masterchain_block() {
     td::actor::send_closure(shard_client_, &ShardClient::new_masterchain_block_notification);
   }
 
-  if (!shard_block_verifier_.empty()) {
-    td::actor::send_closure(shard_block_verifier_, &ShardBlockVerifier::update_masterchain_state,
-                            last_masterchain_state_);
-  }
-  for (auto &[_, actor] : shard_block_retainers_) {
-    td::actor::send_closure(actor, &ShardBlockRetainer::update_masterchain_state, last_masterchain_state_);
-  }
   td::actor::send_closure(ext_message_pool_, &ExtMessagePool::update_last_masterchain_state, last_masterchain_state_);
-  for (auto &[_, actor] : validator_registry_watchers_) {
-    td::actor::send_closure(actor, &ValidatorRegistryWatcher::update, last_masterchain_state_, opts_);
-  }
+  td::actor::send_closure(validator_registry_watcher_, &ValidatorRegistryWatcher::update, last_masterchain_state_,
+                          opts_);
   if (last_masterchain_seqno_ % 1024 == 0) {
     LOG(WARNING) << "applied masterchain block " << last_masterchain_block_id_;
   } else {
@@ -2509,7 +2278,6 @@ void ValidatorManagerImpl::update_shards() {
       .opts = opts_,
       .keyring = keyring_,
       .overlays = overlays_,
-      .quic = quic_,
       .db_root = db_root_,
       .validator_keys = validator_keys_,
       .local_collator_adnl_ids = local_collator_adnl_ids_,
@@ -2527,17 +2295,31 @@ void ValidatorManagerImpl::update_shards() {
     td::actor::send_closure(db_, &Db::update_init_masterchain_block, last_masterchain_block_id_, std::move(P));
   }
   if (!serializer_.empty()) {
-    td::actor::send_closure(serializer_, &AsyncStateSerializer::auto_disable_serializer,
-                            is_validator() && last_masterchain_state_->get_global_id() == -239);  // mainnet only
+    td::actor::send_closure(
+        serializer_, &AsyncStateSerializer::auto_disable_serializer,
+        (is_validator() || is_collator()) && last_masterchain_state_->get_global_id() == -239);  // mainnet only
   }
-  adnl::AdnlNodeIdShort mc_validator_adnl_id = adnl::AdnlNodeIdShort::zero();
-  auto mc_val_set = last_masterchain_state_->get_validator_set(ShardIdFull{masterchainId});
-  auto mc_validator_id = get_validator(ShardIdFull{masterchainId}, mc_val_set);
-  if (!mc_validator_id.is_zero()) {
-    auto descr = mc_val_set->get_validator(mc_validator_id.bits256_value());
-    mc_validator_adnl_id = adnl::AdnlNodeIdShort{descr->addr.is_zero() ? mc_validator_id.bits256_value() : descr->addr};
+  if (started_ && last_masterchain_state_->get_global_version() >= 17) {
+    init_global_balance_calculator();
   }
-  init_shard_block_verifier(mc_validator_adnl_id);
+}
+
+void ValidatorManagerImpl::init_global_balance_calculator() {
+  bool is_mc_validator = false;
+  for (auto &key : validator_keys_) {
+    if (last_masterchain_state_->is_current_or_next_masterchain_validator(key)) {
+      is_mc_validator = true;
+      break;
+    }
+  }
+  if (is_mc_validator) {
+    if (global_balance_calculator_.empty()) {
+      global_balance_calculator_ =
+          GlobalBalanceCalculator::create(last_masterchain_block_id_, actor_id(this), add_gc_blocker());
+    }
+  } else {
+    global_balance_calculator_ = {};
+  }
 }
 
 void ValidatorManagerImpl::update_shard_blocks() {
@@ -2547,31 +2329,7 @@ void ValidatorManagerImpl::update_shard_blocks() {
       it = shard_blocks_.erase(it);
       continue;
     }
-    if (B.ready_desc.not_null() &&
-        !B.ready_desc->may_be_valid(last_masterchain_block_handle_, last_masterchain_state_)) {
-      B.ready_desc = {};
-    }
     ++it;
-  }
-
-  for (auto it = cached_msg_queue_to_masterchain_.begin(); it != cached_msg_queue_to_masterchain_.end();) {
-    const BlockIdExt &block_id = it->first;
-    auto shard = last_masterchain_state_->get_shard_from_config(block_id.shard_full(), false);
-    if (shard.is_null() || shard->top_block_id().seqno() >= block_id.seqno()) {
-      it = cached_msg_queue_to_masterchain_.erase(it);
-      continue;
-    }
-    ++it;
-  }
-
-  for (auto it = out_shard_blocks_.begin(); it != out_shard_blocks_.end();) {
-    auto &B = it->second;
-    if (!B->may_be_valid(last_masterchain_block_handle_, last_masterchain_state_)) {
-      auto it2 = it++;
-      out_shard_blocks_.erase(it2);
-    } else {
-      ++it;
-    }
   }
 }
 
@@ -2624,6 +2382,11 @@ void ValidatorManagerImpl::try_advance_gc_masterchain_block() {
       gc_masterchain_handle_->id().id.seqno < min_confirmed_masterchain_seqno_ &&
       gc_masterchain_handle_->id().id.seqno < state_serializer_masterchain_seqno_ &&
       (double)gc_masterchain_state_->get_unix_time() < td::Clocks::system() - state_ttl()) {
+    for (auto &[_, blocker] : gc_blockers_) {
+      if (blocker->load() <= gc_masterchain_handle_->id().seqno()) {
+        return;
+      }
+    }
     gc_advancing_ = true;
     auto block_id = gc_masterchain_handle_->one_next(true);
 
@@ -2633,6 +2396,36 @@ void ValidatorManagerImpl::try_advance_gc_masterchain_block() {
     });
     get_block_handle(block_id, true, std::move(P));
   }
+}
+
+std::unique_ptr<GarbageCollectorBlocker> ValidatorManagerImpl::add_gc_blocker(BlockSeqno mc_seqno) {
+  class GarbageCollectorBlockerImpl : public GarbageCollectorBlocker {
+   public:
+    GarbageCollectorBlockerImpl(td::actor::ActorId<ValidatorManagerImpl> manager, td::uint64 idx,
+                                std::shared_ptr<std::atomic<BlockSeqno>> ptr)
+        : manager_(std::move(manager)), idx_(idx), ptr_(std::move(ptr)) {
+    }
+    ~GarbageCollectorBlockerImpl() override {
+      td::actor::send_closure(manager_, &ValidatorManagerImpl::remove_gc_blocker, idx_);
+    }
+    void set_seqno(BlockSeqno mc_seqno) override {
+      ptr_->store(mc_seqno);
+    }
+
+   private:
+    td::actor::ActorId<ValidatorManagerImpl> manager_;
+    td::uint64 idx_;
+    std::shared_ptr<std::atomic<BlockSeqno>> ptr_;
+  };
+
+  auto ptr = std::make_shared<std::atomic<BlockSeqno>>(mc_seqno);
+  auto idx = next_gc_blocker_idx_++;
+  gc_blockers_[idx] = ptr;
+  return std::make_unique<GarbageCollectorBlockerImpl>(actor_id(this), idx, std::move(ptr));
+}
+
+void ValidatorManagerImpl::remove_gc_blocker(td::uint64 idx) {
+  CHECK(gc_blockers_.erase(idx));
 }
 
 void ValidatorManagerImpl::allow_block_state_gc(BlockIdExt block_id, td::Promise<bool> promise) {
@@ -2769,16 +2562,6 @@ void ValidatorManagerImpl::alarm() {
     log_status_at_ = td::Timestamp::in(60.0);
   }
   alarm_timestamp().relax(log_status_at_);
-  if (resend_shard_blocks_at_ && resend_shard_blocks_at_.is_in_past()) {
-    resend_shard_blocks_at_ = td::Timestamp::never();
-    for (auto &B : out_shard_blocks_) {
-      callback_->send_shard_block_info(B.second->block_id(), B.second->catchain_seqno(), B.second->serialize());
-    }
-    if (out_shard_blocks_.size() > 0) {
-      resend_shard_blocks_at_ = td::Timestamp::in(td::Random::fast(0, 100) * 0.01 + 2);
-    }
-  }
-  alarm_timestamp().relax(resend_shard_blocks_at_);
   if (check_waiters_at_.is_in_past()) {
     check_waiters_at_ = td::Timestamp::in(1.0);
     for (auto &w : wait_block_data_) {
@@ -2863,6 +2646,15 @@ void ValidatorManagerImpl::get_shard_client_state(bool from_db, td::Promise<Bloc
   } else {
     td::actor::send_closure(db_, &Db::get_shard_client_state, std::move(promise));
   }
+}
+
+void ValidatorManagerImpl::get_sync_delay(td::Promise<double> promise) {
+  if (!last_masterchain_block_handle_ || !shard_client_handle_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "not inited"));
+    return;
+  }
+  promise.set_value(td::Clocks::system() -
+                    (double)std::min(last_masterchain_block_handle_->unix_time(), shard_client_handle_->unix_time()));
 }
 
 void ValidatorManagerImpl::update_async_serializer_state(AsyncSerializerState state, td::Promise<td::Unit> promise) {
@@ -2996,6 +2788,8 @@ void ValidatorManagerImpl::prepare_stats(td::Promise<std::vector<std::pair<std::
   }
 
   vec.emplace_back("start_time", td::to_string(started_at_));
+  vec.emplace_back("node_version", PSTRING() << "validator-engine, Commit: " << GitMetadata::CommitSHA1()
+                                             << ", Date: " << GitMetadata::CommitDate());
   for (int iter = 0; iter < 2; ++iter) {
     td::StringBuilder sb;
     td::uint32 total = 0;
@@ -3006,14 +2800,15 @@ void ValidatorManagerImpl::prepare_stats(td::Promise<std::vector<std::pair<std::
     sb << "TOTAL:" << total;
     vec.emplace_back(PSTRING() << "total.ls_queries_" << (iter ? "error" : "ok"), sb.as_cslice().str());
   }
-  vec.emplace_back("total.collated_blocks.master", PSTRING() << "ok:" << total_collated_blocks_master_ok_
-                                                             << " error:" << total_collated_blocks_master_error_);
-  vec.emplace_back("total.collated_blocks.shard", PSTRING() << "ok:" << total_collated_blocks_shard_ok_
-                                                            << " error:" << total_collated_blocks_shard_error_);
-  vec.emplace_back("total.validated_blocks.master", PSTRING() << "ok:" << total_validated_blocks_master_ok_
-                                                              << " error:" << total_validated_blocks_master_error_);
-  vec.emplace_back("total.validated_blocks.shard", PSTRING() << "ok:" << total_validated_blocks_shard_ok_
-                                                             << " error:" << total_validated_blocks_shard_error_);
+  auto blocks_line = [](const metrics::ChainSnapshot::Results &a, const metrics::ChainSnapshot::Results &b = {}) {
+    return PSTRING() << "ok:" << a.ok + b.ok << " error:" << a.error + b.error;
+  };
+  vec.emplace_back("total.collated_blocks.master",
+                   blocks_line(total_collated_blocks_.later.master, total_collated_blocks_.first.master));
+  vec.emplace_back("total.collated_blocks.shard",
+                   blocks_line(total_collated_blocks_.later.shard, total_collated_blocks_.first.shard));
+  vec.emplace_back("total.validated_blocks.master", blocks_line(total_validated_blocks_.master));
+  vec.emplace_back("total.validated_blocks.shard", blocks_line(total_validated_blocks_.shard));
   if ((is_validator() || is_collator()) && network_state_ != nullptr) {
     auto validator_groups = network_state_->validator_group_count();
     vec.emplace_back("active_validator_groups",
@@ -3088,7 +2883,7 @@ void ValidatorManagerImpl::get_block_handle_for_litequery(BlockIdExt block_id, t
   get_block_handle(block_id, false,
                    [SelfId = actor_id(this), block_id, promise = std::move(promise),
                     allow_not_applied = opts_->nonfinal_ls_queries_enabled()](td::Result<BlockHandle> R) mutable {
-                     if (R.is_ok() && (allow_not_applied || R.ok()->is_applied())) {
+                     if (R.is_ok() && (allow_not_applied || R.ok()->handle_moved_to_archive())) {
                        promise.set_value(R.move_as_ok());
                      } else {
                        td::actor::send_closure(SelfId, &ValidatorManagerImpl::process_block_handle_for_litequery_error,
@@ -3120,7 +2915,7 @@ void ValidatorManagerImpl::get_block_by_lt_for_litequery(AccountIdPrefixFull acc
                                                          td::Promise<ConstBlockHandle> promise) {
   get_block_by_lt_from_db(
       account, lt, [=, SelfId = actor_id(this), promise = std::move(promise)](td::Result<ConstBlockHandle> R) mutable {
-        if (R.is_ok() && R.ok()->is_applied()) {
+        if (R.is_ok() && R.ok()->handle_moved_to_archive()) {
           promise.set_value(R.move_as_ok());
         } else {
           td::actor::send_closure(SelfId, &ValidatorManagerImpl::process_lookup_block_for_litequery_error, account, 0,
@@ -3133,7 +2928,7 @@ void ValidatorManagerImpl::get_block_by_unix_time_for_litequery(AccountIdPrefixF
                                                                 td::Promise<ConstBlockHandle> promise) {
   get_block_by_unix_time_from_db(
       account, ts, [=, SelfId = actor_id(this), promise = std::move(promise)](td::Result<ConstBlockHandle> R) mutable {
-        if (R.is_ok() && R.ok()->is_applied()) {
+        if (R.is_ok() && R.ok()->handle_moved_to_archive()) {
           promise.set_value(R.move_as_ok());
         } else {
           td::actor::send_closure(SelfId, &ValidatorManagerImpl::process_lookup_block_for_litequery_error, account, 1,
@@ -3147,7 +2942,7 @@ void ValidatorManagerImpl::get_block_by_seqno_for_litequery(AccountIdPrefixFull 
   get_block_by_seqno_from_db(
       account, seqno,
       [=, SelfId = actor_id(this), promise = std::move(promise)](td::Result<ConstBlockHandle> R) mutable {
-        if (R.is_ok() && R.ok()->is_applied()) {
+        if (R.is_ok() && R.ok()->handle_moved_to_archive()) {
           promise.set_value(R.move_as_ok());
         } else {
           td::actor::send_closure(SelfId, &ValidatorManagerImpl::process_lookup_block_for_litequery_error, account, 2,
@@ -3164,7 +2959,7 @@ void ValidatorManagerImpl::process_block_handle_for_litequery_error(BlockIdExt b
     err = r_handle.move_as_error();
   } else {
     auto handle = r_handle.move_as_ok();
-    if (handle->is_applied()) {
+    if (handle->handle_moved_to_archive()) {
       promise.set_value(std::move(handle));
       return;
     }
@@ -3203,7 +2998,7 @@ void ValidatorManagerImpl::process_lookup_block_for_litequery_error(AccountIdPre
     err = r_handle.move_as_error();
   } else {
     auto handle = r_handle.move_as_ok();
-    if (handle->is_applied()) {
+    if (handle->handle_moved_to_archive()) {
       promise.set_value(std::move(handle));
       return;
     }
@@ -3279,9 +3074,6 @@ void ValidatorManagerImpl::update_options(td::Ref<ValidatorManagerOptions> opts)
   if (network_state_ != nullptr) {
     network_state_->update_options(opts);
   }
-  if (!shard_block_verifier_.empty()) {
-    td::actor::send_closure(shard_block_verifier_, &ShardBlockVerifier::update_options, opts);
-  }
   td::actor::send_closure(ext_message_pool_, &ExtMessagePool::update_options, opts);
   opts_ = std::move(opts);
 }
@@ -3350,16 +3142,16 @@ td::Ref<PersistentStateDescription> ValidatorManagerImpl::get_block_persistent_s
 
 td::actor::ActorOwn<ValidatorManagerInterface> ValidatorManagerFactory::create(
     td::Ref<ValidatorManagerOptions> opts, std::string db_root, td::actor::ActorId<keyring::Keyring> keyring,
-    td::actor::ActorId<adnl::Adnl> adnl, td::actor::ActorId<rldp2::Rldp> rldp2,
-    td::actor::ActorId<quic::QuicSender> quic, td::actor::ActorId<overlay::Overlays> overlays) {
+    td::actor::ActorId<adnl::Adnl> adnl, td::actor::ActorId<overlay::Overlays> overlays) {
   return td::actor::create_actor<validator::ValidatorManagerImpl>("manager", std::move(opts), db_root, keyring, adnl,
-                                                                  rldp2, quic, overlays);
+                                                                  overlays);
 }
 
 void ValidatorManagerImpl::log_collate_query_stats(CollationStats stats) {
   const auto chain = stats.shard.is_masterchain() ? metrics::BlockChain::master : metrics::BlockChain::shard;
   const auto result = stats.status.is_ok() ? metrics::BlockResult::ok : metrics::BlockResult::error;
-  block_processing_metrics_.add_collation(chain, result, stats.total_time, stats.work_time.total,
+  const auto first = stats.first_in_window ? metrics::FirstInWindow::yes : metrics::FirstInWindow::no;
+  block_processing_metrics_.add_collation(chain, result, first, stats.total_time, stats.work_time.total,
                                           stats.wait_externals_time);
   auto add_phase = [&](metrics::CollationPhase phase, const td::RealCpuTimer::Time &time) {
     block_processing_metrics_.add_collation_phase(chain, result, phase, time);
@@ -3370,13 +3162,18 @@ void ValidatorManagerImpl::log_collate_query_stats(CollationStats stats) {
 
   add_collation_external_metrics(chain, result, stats.external_messages());
 
+  auto &blocks = stats.first_in_window ? total_collated_blocks_.first : total_collated_blocks_.later;
+  auto &results = chain == metrics::BlockChain::master ? blocks.master : blocks.shard;
   if (result == metrics::BlockResult::ok) {
-    block_processing_metrics_.add_collation_work(chain, {.transactions = stats.transactions,
-                                                         .gas = stats.gas,
-                                                         .block_bytes = stats.actual_bytes,
-                                                         .collated_data_bytes = stats.actual_collated_data_bytes,
-                                                         .ext_messages_offered = stats.ext_msgs_total});
-    ++(chain == metrics::BlockChain::master ? total_collated_blocks_master_ok_ : total_collated_blocks_shard_ok_);
+    block_processing_metrics_.add_collation_work(chain, first,
+                                                 {.transactions = stats.transactions,
+                                                  .gas = stats.gas,
+                                                  .block_bytes = stats.actual_bytes,
+                                                  .collated_data_bytes = stats.actual_collated_data_bytes,
+                                                  .ext_messages_offered = stats.ext_msgs_total});
+    add_collation_queue_metrics(chain, stats);
+    add_collation_storage_cache_metrics(chain, stats.storage_stat_cache);
+    ++results.ok;
     if (stats.want_split) {
       block_processing_metrics_.add_want_split(chain);
     }
@@ -3385,13 +3182,27 @@ void ValidatorManagerImpl::log_collate_query_stats(CollationStats stats) {
     }
     write_session_stats(stats);
   } else {
-    ++(chain == metrics::BlockChain::master ? total_collated_blocks_master_error_ : total_collated_blocks_shard_error_);
+    ++results.error;
   }
 }
 
-void ValidatorManagerImpl::log_collation_external_stats(ShardIdFull shard, CollationStats::ExternalMessages stats) {
-  auto chain = shard.is_masterchain() ? metrics::BlockChain::master : metrics::BlockChain::shard;
-  add_collation_external_metrics(chain, metrics::BlockResult::error, stats);
+void ValidatorManagerImpl::add_collation_queue_metrics(metrics::BlockChain chain, const CollationStats &stats) {
+  metrics::CollationOutQueue queue{.size = stats.new_out_msg_queue_size, .cleaned = stats.msg_queue_cleaned};
+  for (const auto &neighbor : stats.neighbors) {
+    queue.processed += neighbor.processed_msgs;
+    queue.skipped += neighbor.skipped_msgs;
+  }
+  block_processing_metrics_.add_collation_out_queue(chain, queue);
+}
+
+void ValidatorManagerImpl::add_collation_storage_cache_metrics(metrics::BlockChain chain,
+                                                               const StorageStatCacheStats &cache) {
+  auto add = [&](metrics::StorageCacheOutcome outcome, td::uint64 lookups, td::uint64 cells) {
+    block_processing_metrics_.add_collation_storage_cache(chain, outcome, lookups, cells);
+  };
+  add(metrics::StorageCacheOutcome::hit, cache.hit_cnt, cache.hit_cells);
+  add(metrics::StorageCacheOutcome::miss, cache.miss_cnt, cache.miss_cells);
+  add(metrics::StorageCacheOutcome::small, cache.small_cnt, cache.small_cells);
 }
 
 void ValidatorManagerImpl::add_collation_external_metrics(metrics::BlockChain chain, metrics::BlockResult result,
@@ -3401,8 +3212,10 @@ void ValidatorManagerImpl::add_collation_external_metrics(metrics::BlockChain ch
   };
   add(metrics::CollationExternalOutcome::filtered, stats.filtered);
   add(metrics::CollationExternalOutcome::skipped_backpressure, stats.skipped_backpressure);
+  add(metrics::CollationExternalOutcome::skipped_duplicate, stats.skipped_duplicate);
   add(metrics::CollationExternalOutcome::included, stats.accepted);
-  auto accounted = static_cast<td::uint64>(stats.filtered) + stats.skipped_backpressure + stats.accepted;
+  auto accounted =
+      static_cast<td::uint64>(stats.filtered) + stats.skipped_backpressure + stats.skipped_duplicate + stats.accepted;
   add(metrics::CollationExternalOutcome::rejected, stats.total > accounted ? stats.total - accounted : 0);
 }
 
@@ -3417,11 +3230,8 @@ void ValidatorManagerImpl::log_validate_query_stats(ValidationStats stats) {
   TON_VALIDATION_PHASE_LIST(TON_ADD_PHASE_)
 #undef TON_ADD_PHASE_
 
-  if (stats.valid) {
-    ++(stats.block_id.is_masterchain() ? total_validated_blocks_master_ok_ : total_validated_blocks_shard_ok_);
-  } else {
-    ++(stats.block_id.is_masterchain() ? total_validated_blocks_master_error_ : total_validated_blocks_shard_error_);
-  }
+  auto &results = chain == metrics::BlockChain::master ? total_validated_blocks_.master : total_validated_blocks_.shard;
+  ++(stats.valid ? results.ok : results.error);
   write_session_stats(stats);
 }
 
@@ -3455,30 +3265,14 @@ void ValidatorManagerImpl::write_session_stats(const T &obj) {
   file.close();
 }
 
-void ValidatorManagerImpl::init_shard_block_verifier(adnl::AdnlNodeIdShort local_id) {
-  if (local_id != shard_block_verifier_local_id_) {
-    shard_block_verifier_local_id_ = local_id;
-    if (local_id.is_zero()) {
-      shard_block_verifier_ = {};
-    } else {
-      shard_block_verifier_ = td::actor::create_actor<ShardBlockVerifier>(
-          "shardblockverifier", local_id, last_masterchain_state_, opts_, actor_id(this), adnl_, rldp2_);
-    }
-  }
-}
-
 void ValidatorManagerImpl::wait_verify_shard_blocks(std::vector<BlockIdExt> blocks, td::Promise<td::Unit> promise) {
-  if (shard_block_verifier_.empty()) {
-    promise.set_error(td::Status::Error(ErrorCode::notready, "shard block verifier not inited"));
-    return;
-  }
-  td::actor::send_closure(shard_block_verifier_, &ShardBlockVerifier::wait_shard_blocks, std::move(blocks),
-                          std::move(promise));
+  // Shard block verifier/retainer are currently unused. They were designed for validators that do not monitor shards,
+  // this is not supported right now
+  promise.set_value(td::Unit{});
 }
 
 void ValidatorManagerImpl::add_shard_block_retainer(adnl::AdnlNodeIdShort id) {
-  shard_block_retainers_[id] = td::actor::create_actor<ShardBlockRetainer>(
-      "shardblockretainer", id, last_masterchain_state_, opts_, actor_id(this), adnl_, rldp2_);
+  // See comment in wait_verify_shard_blocks
 }
 
 void ValidatorManagerImpl::iterate_temp_block_handles(std::function<void(const BlockHandleInterface &)> f) {
@@ -3492,17 +3286,17 @@ bool ValidatorManagerImpl::is_valid_nonfinal_group(ShardIdFull shard, CatchainSe
   return shard_client_state_->get_shard_cc_seqno(shard) <= cc_seqno;
 }
 
-void ValidatorManagerImpl::process_accepted_nonfinal_block(BlockIdExt block_id, CatchainSeqno cc_seqno) {
+td::actor::Task<> ValidatorManagerImpl::process_accepted_nonfinal_block(BlockIdExt block_id, CatchainSeqno cc_seqno) {
+  co_await td::actor::ask(actor_id(this), &ValidatorManagerImpl::wait_block_state_short, block_id, 0,
+                          td::Timestamp::in(60.0), true);
   if (!is_valid_nonfinal_group(block_id.shard_full(), cc_seqno)) {
-    return;
+    co_return {};
   }
-  if (opts_->nonfinal_ls_queries_enabled()) {
-    NonfinalGroupInfo &info = nonfinal_info_[{block_id.shard_full(), cc_seqno}];
-    if (!info.last_accepted.is_valid() || info.last_accepted.seqno() < block_id.seqno()) {
-      info.last_accepted = block_id;
-      if (info.last_candidate.is_valid() && info.last_candidate.seqno() <= block_id.seqno()) {
-        info.last_candidate = {};
-      }
+  NonfinalGroupInfo &info = nonfinal_info_[{block_id.shard_full(), cc_seqno}];
+  if (!info.last_accepted.is_valid() || info.last_accepted.seqno() < block_id.seqno()) {
+    info.last_accepted = block_id;
+    if (info.last_candidate.is_valid() && info.last_candidate.seqno() <= block_id.seqno()) {
+      info.last_candidate = {};
     }
   }
   if (!db_event_publisher_.empty()) {
@@ -3511,6 +3305,7 @@ void ValidatorManagerImpl::process_accepted_nonfinal_block(BlockIdExt block_id, 
                    create_tl_object<ton_api::db_event_blockSigned>(create_tl_block_id(block_id)))
         .detach();
   }
+  co_return {};
 }
 
 void ValidatorManagerImpl::cleanup_nonfinal_groups() {
@@ -3541,12 +3336,8 @@ void ValidatorManagerImpl::cleanup_nonfinal_groups() {
 
 void ValidatorManagerImpl::collect_chain_metrics(metrics::Context ctx) {
   metrics::ChainSnapshot snapshot;
-  snapshot.collated_blocks = {
-      .master = {.ok = total_collated_blocks_master_ok_, .error = total_collated_blocks_master_error_},
-      .shard = {.ok = total_collated_blocks_shard_ok_, .error = total_collated_blocks_shard_error_}};
-  snapshot.validated_blocks = {
-      .master = {.ok = total_validated_blocks_master_ok_, .error = total_validated_blocks_master_error_},
-      .shard = {.ok = total_validated_blocks_shard_ok_, .error = total_validated_blocks_shard_error_}};
+  snapshot.collated_blocks = total_collated_blocks_;
+  snapshot.validated_blocks = total_validated_blocks_;
   if (last_masterchain_block_handle_) {
     snapshot.masterchain_seqno = last_masterchain_block_handle_->id().seqno();
     snapshot.masterchain_block_age_seconds = td::Clocks::system() - double(last_masterchain_block_handle_->unix_time());
@@ -3565,6 +3356,7 @@ void ValidatorManagerImpl::collect_chain_metrics(metrics::Context ctx) {
   }
   ctx.collect(snapshot);
   ctx.collect(block_processing_metrics_);
+  ctx.collect(consensus_metrics_);
 }
 
 td::actor::Task<> ValidatorManagerImpl::collect_ext_message_pool_metrics(metrics::Context ctx) {

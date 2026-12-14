@@ -33,12 +33,13 @@ namespace dict {
 struct LabelParser {
   enum { chk_none = 0, chk_min = 1, chk_size = 2, chk_all = 3 };
   Ref<CellSlice> remainder;
+  int l_type;
   int l_offs;
   int l_same;
   int l_bits;
   unsigned s_bits;
-  LabelParser(Ref<CellSlice> cs, int max_label_len, int auto_validate = chk_all);
-  LabelParser(Ref<Cell> cell, int max_label_len, int auto_validate = chk_all);
+  LabelParser(Ref<CellSlice> cs, int max_label_len, int auto_validate = chk_all, bool check_canonical = false);
+  LabelParser(Ref<Cell> cell, int max_label_len, int auto_validate = chk_all, bool check_canonical = false);
   int is_valid() const {
     return l_offs;
   }
@@ -65,6 +66,7 @@ struct LabelParser {
 
  private:
   bool parse_label(CellSlice& cs, int max_label_len);
+  bool is_canonical(int max_len) const;
 };
 
 struct AugmentationData {
@@ -185,7 +187,14 @@ class DictionaryFixed : public DictionaryBase {
   typedef std::function<bool(CellBuilder&, Ref<CellSlice>, Ref<CellSlice>)> simple_combine_func_t;
   typedef std::function<bool(CellBuilder&, Ref<CellSlice>, Ref<CellSlice>, td::ConstBitPtr, int)> combine_func_t;
   typedef std::function<bool(Ref<CellSlice>, td::ConstBitPtr, int)> foreach_func_t;
+  typedef std::function<td::Status(Ref<CellSlice>, td::ConstBitPtr, int)> foreach_func_status_t;
   typedef std::function<bool(td::ConstBitPtr, int, Ref<CellSlice>, Ref<CellSlice>)> scan_diff_func_t;
+
+  enum ScanDiffMode : int {
+    check_old_aug = 1,
+    check_new_aug = 2,
+    check_new_canonical_labels = 8,
+  };
 
   DictionaryFixed(int _n, bool validate = true) : DictionaryBase(_n, validate) {
   }
@@ -225,11 +234,12 @@ class DictionaryFixed : public DictionaryBase {
   bool cut_prefix_subdict(td::ConstBitPtr prefix, int prefix_len, bool remove_prefix = false);
   Ref<vm::Cell> extract_prefix_subdict_root(td::ConstBitPtr prefix, int prefix_len, bool remove_prefix = false);
   bool check_for_each(const foreach_func_t& foreach_func, bool invert_first = false, bool shuffle = false);
+  td::Status check_for_each(const foreach_func_status_t& foreach_func, bool invert_first = false, bool shuffle = false);
   int filter(filter_func_t check);
   bool combine_with(DictionaryFixed& dict2, const combine_func_t& combine_func, int mode = 0);
   bool combine_with(DictionaryFixed& dict2, const simple_combine_func_t& simple_combine_func, int mode = 0);
   bool combine_with(DictionaryFixed& dict2);
-  bool scan_diff(DictionaryFixed& dict2, const scan_diff_func_t& diff_func, int check_augm = 0);
+  bool scan_diff(DictionaryFixed& dict2, const scan_diff_func_t& diff_func, int check_mode = 0);
   bool validate_check(const foreach_func_t& foreach_func, bool invert_first = false);
   bool validate_all();
   DictIterator null_iterator();
@@ -266,6 +276,10 @@ class DictionaryFixed : public DictionaryBase {
   }
 
  protected:
+  // Sorts new_values in place. Null builders delete existing keys in Set/Replace and are forbidden in Add.
+  // Duplicate keys or deletion of a missing key return false.
+  // Applies the entire batch or leaves the root unchanged. Keys must contain at least get_key_bits() bits.
+  bool multiset(td::MutableSpan<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> new_values, SetMode mode);
   virtual int label_mode() const {
     return dict::LabelParser::chk_all;
   }
@@ -273,6 +287,7 @@ class DictionaryFixed : public DictionaryBase {
     return leaf;
   }
   virtual Ref<Cell> finish_create_leaf(CellBuilder& cb, const CellSlice& value) const;
+  virtual Ref<Cell> finish_create_leaf(CellBuilder& cb, const CellBuilder& value) const;
   virtual Ref<Cell> finish_create_fork(CellBuilder& cb, Ref<Cell> c1, Ref<Cell> c2, int n) const;
   virtual bool check_fork(CellSlice& cs, Ref<Cell> c1, Ref<Cell> c2, int n) const {
     return true;
@@ -287,6 +302,9 @@ class DictionaryFixed : public DictionaryBase {
   friend class DictIterator;
 
  private:
+  Ref<Cell> dict_build(td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values, int prefix_len) const;
+  Ref<Cell> dict_multiset(Ref<Cell> dict, td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values,
+                          td::BitPtr key_buffer, int n, int skip, SetMode mode) const;
   std::pair<Ref<CellSlice>, Ref<Cell>> dict_lookup_delete(Ref<Cell> dict, td::ConstBitPtr key, int n) const;
   Ref<CellSlice> dict_lookup_minmax(Ref<Cell> dict, td::BitPtr key_buffer, int n, int mode) const;
   Ref<CellSlice> dict_lookup_nearest(Ref<Cell> dict, td::BitPtr key_buffer, int n, bool allow_eq, int mode) const;
@@ -528,15 +546,13 @@ class Dictionary final : public DictionaryFixed {
   auto range(bool rev = false, bool sgnd = false) {
     return dict_range(*this, rev, sgnd);
   }
-  bool multiset(td::MutableSpan<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> new_values);
+  bool multiset(td::MutableSpan<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> new_values, SetMode mode = SetMode::Set);
 
  private:
   bool check_fork(CellSlice& cs, Ref<Cell> c1, Ref<Cell> c2, int n) const override {
     return cs.empty_ext();
   }
   static Ref<Cell> extract_value_ref(Ref<CellSlice> cs);
-  static Ref<Cell> dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values2,
-                                 td::BitPtr key_buffer, int n, int total_key_len, int skip1);
 };
 
 class PrefixDictionary final : public DictionaryBase {
@@ -563,6 +579,7 @@ class AugmentedDictionary final : public DictionaryFixed {
 
  public:
   typedef std::function<bool(Ref<CellSlice>, Ref<CellSlice>, td::ConstBitPtr, int)> foreach_extra_func_t;
+  typedef std::function<td::Status(Ref<CellSlice>, Ref<CellSlice>, td::ConstBitPtr, int)> foreach_extra_func_status_t;
   // return value of traverse_func: < 0 = error, 0 = skip, 1 = visit only left, 2 = visit only right, 5 = visit right, then left, 6 = visit left, then right
   // for leaf nodes, all >0 values mean accept and return node as the final result, 0 = skip (continue scanning)
   typedef std::function<int(td::ConstBitPtr key_prefix, int key_pfx_len, Ref<CellSlice> extra, Ref<CellSlice> value)>
@@ -592,7 +609,9 @@ class AugmentedDictionary final : public DictionaryFixed {
   bool set(td::ConstBitPtr key, int key_len, Ref<CellSlice> value, SetMode mode = SetMode::Set);
   bool set_ref(td::ConstBitPtr key, int key_len, Ref<Cell> val_ref, SetMode mode = SetMode::Set);
   bool set_builder(td::ConstBitPtr key, int key_len, const CellBuilder& value, SetMode mode = SetMode::Set);
+  bool multiset(td::MutableSpan<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> new_values, SetMode mode = SetMode::Set);
   bool check_for_each_extra(const foreach_extra_func_t& foreach_extra_func, bool invert_first = false);
+  td::Status check_for_each_extra(const foreach_extra_func_status_t& foreach_extra_func, bool invert_first = false);
   std::pair<Ref<CellSlice>, Ref<CellSlice>> traverse_extra(td::BitPtr key_buffer, int key_len,
                                                            const traverse_func_t& traverse_node);
   bool validate_check_extra(const foreach_extra_func_t& foreach_extra_func, bool invert_first = false);
@@ -645,6 +664,7 @@ class AugmentedDictionary final : public DictionaryFixed {
   bool check_leaf(CellSlice& cs, td::ConstBitPtr key, int key_len) const override;
   bool check_fork(CellSlice& cs, Ref<Cell> c1, Ref<Cell> c2, int n) const override;
   Ref<Cell> finish_create_leaf(CellBuilder& cb, const CellSlice& value) const override;
+  Ref<Cell> finish_create_leaf(CellBuilder& cb, const CellBuilder& value) const override;
   Ref<Cell> finish_create_fork(CellBuilder& cb, Ref<Cell> c1, Ref<Cell> c2, int n) const override;
   std::pair<Ref<Cell>, bool> dict_set(Ref<Cell> dict, td::ConstBitPtr key, int n, const CellSlice& value,
                                       SetMode mode = SetMode::Set) const;

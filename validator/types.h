@@ -51,9 +51,16 @@ struct BlockFinalityBroadcast {
 
 enum class BroadcastSource {
   public_overlay,
-  fast_sync_overlay,
+  protected_overlay,
   consensus_overlay,
   custom_overlay,
+};
+
+class GarbageCollectorBlocker {
+ public:
+  virtual ~GarbageCollectorBlocker() {
+  }
+  virtual void set_seqno(BlockSeqno mc_seqno) = 0;
 };
 
 }  // namespace ton::validator

@@ -218,6 +218,13 @@ Ref<Cell> DictionaryFixed::finish_create_leaf(CellBuilder& cb, const CellSlice& 
   return cb.finalize();
 }
 
+Ref<Cell> DictionaryFixed::finish_create_leaf(CellBuilder& cb, const CellBuilder& value) const {
+  if (!cb.append_builder_bool(value)) {
+    throw VmError{Excno::dict_err, "cannot store new value into a dictionary leaf cell"};
+  }
+  return cb.finalize();
+}
+
 Ref<Cell> DictionaryFixed::finish_create_fork(CellBuilder& cb, Ref<Cell> c1, Ref<Cell> c2, int n) const {
   assert(n > 0);
   if (!(cb.store_ref_bool(std::move(c1)) && cb.store_ref_bool(std::move(c2)))) {
@@ -243,48 +250,39 @@ bool DictionaryFixed::check_fork_raw(Ref<CellSlice> cs_ref, int n) const {
 
 namespace dict {
 
-LabelParser::LabelParser(Ref<CellSlice> cs, int max_label_len, int auto_validate) : remainder(), l_offs(0), l_same(0) {
+LabelParser::LabelParser(Ref<CellSlice> cs, int max_label_len, int auto_validate, bool check_canonical)
+    : l_offs(0), l_same(0) {
   if (!parse_label(cs.write(), max_label_len)) {
     l_offs = 0;
   } else {
     s_bits = (l_same ? 0 : l_bits);
     remainder = std::move(cs);
   }
-  if (auto_validate) {
+  if (auto_validate || check_canonical) {
     if (auto_validate > 2) {
       validate_ext(max_label_len);
     } else if (auto_validate == 2) {
       validate_simple(max_label_len);
     } else {
       validate();
+    }
+    if (check_canonical) {
+      if (!is_canonical(max_label_len)) {
+        throw VmError{Excno::dict_err, "node label is not canonical"};
+      }
     }
   }
 }
 
-LabelParser::LabelParser(Ref<Cell> cell, int max_label_len, int auto_validate) : remainder(), l_offs(0), l_same(0) {
-  Ref<CellSlice> cs = load_cell_slice_ref(std::move(cell));
-  if (!parse_label(cs.unique_write(), max_label_len)) {
-    l_offs = 0;
-  } else {
-    s_bits = (l_same ? 0 : l_bits);
-    remainder = std::move(cs);
-  }
-  if (auto_validate) {
-    if (auto_validate > 2) {
-      validate_ext(max_label_len);
-    } else if (auto_validate == 2) {
-      validate_simple(max_label_len);
-    } else {
-      validate();
-    }
-  }
+LabelParser::LabelParser(Ref<Cell> cell, int max_label_len, int auto_validate, bool check_canonical)
+    : LabelParser(load_cell_slice_ref(std::move(cell)), max_label_len, auto_validate, check_canonical) {
 }
 
 bool LabelParser::parse_label(CellSlice& cs, int max_label_len) {
-  int ltype = (int)cs.prefetch_ulong(2);
+  l_type = (int)cs.prefetch_ulong(2);
   // std::cerr << "parse_label of type " << ltype << " and maximal length " << max_label_len << " in ";
   // cs.dump_hex(std::cerr, 0, true);
-  switch (ltype) {
+  switch (l_type) {
     case 0: {
       l_bits = 0;
       l_offs = 2;
@@ -403,6 +401,34 @@ int LabelParser::copy_label_prefix_to(td::BitPtr to, int max_len) const {
     to.fill(l_same & 1, sz);
   }
   return sz;
+}
+
+bool LabelParser::is_canonical(int max_len) const {
+  // Check that the label is represented in the same way as stored in append_dict_label
+  int k = 32 - td::count_leading_zeroes32(max_len);
+  if (l_bits > 0 &&
+      (l_same || (int)td::bitstring::bits_memscan(remainder->data_bits(), l_bits, *remainder->data_bits()) == l_bits)) {
+    // append_dict_label_same branch
+    // options: mode '0', requires 2n+2 bits (always for n=0)
+    // mode '10', requires 2+k+n bits (only for n<=1)
+    // mode '11', requires 3+k bits (for n>=2, k<2n-1)
+    if (l_bits > 1 && k < 2 * l_bits - 1) {
+      return l_type == 0b11;
+    }
+    if (k < l_bits) {
+      return l_type == 0b10;
+    }
+    return l_type == 0b01;
+  }
+  // two options: mode '0', requires 2n+2 bits
+  // mode '10', requires 2+k+n bits
+  if (k < l_bits) {
+    return l_type == 0b10;
+  }
+  if (l_bits == 0) {
+    return l_type == 0b00;
+  }
+  return l_type == 0b01;
 }
 
 }  // namespace dict
@@ -1771,23 +1797,27 @@ void Dictionary::map(const simple_map_func_t& simple_map_func) {
   map(map_func);
 }
 
-bool Dictionary::multiset(td::MutableSpan<std::pair<td::ConstBitPtr, td::Ref<vm::CellBuilder>>> new_values) {
+bool Dictionary::multiset(td::MutableSpan<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> new_values, SetMode mode) {
+  return DictionaryFixed::multiset(new_values, mode);
+}
+
+bool DictionaryFixed::multiset(td::MutableSpan<std::pair<td::ConstBitPtr, td::Ref<vm::CellBuilder>>> new_values,
+                               SetMode mode) {
   force_validate();
-  auto cmp = [&](const std::pair<td::ConstBitPtr, td::Ref<vm::CellBuilder>>& a,
-                 const std::pair<td::ConstBitPtr, td::Ref<vm::CellBuilder>>& b) {
+  auto cmp = [this](const auto& a, const auto& b) {
     return td::bitstring::bits_memcmp(a.first, b.first, key_bits) < 0;
   };
   if (!std::is_sorted(new_values.begin(), new_values.end(), cmp)) {
     std::sort(new_values.begin(), new_values.end(), cmp);
   }
-  for (size_t i = 0; i + 1 < new_values.size(); ++i) {
-    if (td::bitstring::bits_memcmp(new_values[i].first, new_values[i + 1].first, key_bits) == 0) {
+  for (size_t i = 0; i < new_values.size(); ++i) {
+    if ((mode == SetMode::Add && new_values[i].second.is_null()) || (i && !cmp(new_values[i - 1], new_values[i]))) {
       return false;
     }
   }
   unsigned char key_buffer[max_key_bytes];
   try {
-    Ref<Cell> root = dict_multiset(get_root_cell(), new_values, key_buffer, key_bits, key_bits, 0);
+    Ref<Cell> root = dict_multiset(get_root_cell(), new_values, key_buffer, key_bits, 0, mode);
     set_root_cell(std::move(root));
     return true;
   } catch (CombineError) {
@@ -1795,8 +1825,8 @@ bool Dictionary::multiset(td::MutableSpan<std::pair<td::ConstBitPtr, td::Ref<vm:
   }
 }
 
-static Ref<Cell> dict_build(td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values, int total_key_len,
-                            int prefix_len) {
+Ref<Cell> DictionaryFixed::dict_build(td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values,
+                                      int prefix_len) const {
   if (values.empty()) {
     return {};
   }
@@ -1805,40 +1835,38 @@ static Ref<Cell> dict_build(td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>
       throw CombineError{};
     }
     CellBuilder cb;
-    append_dict_label(cb, values[0].first + prefix_len, total_key_len - prefix_len, total_key_len - prefix_len);
-    if (!cb.append_builder_bool(values[0].second)) {
-      throw VmError{Excno::cell_ov, "cannot store new value into a dictionary cell"};
-    }
-    return cb.finalize();
+    append_dict_label(cb, values[0].first + prefix_len, key_bits - prefix_len, key_bits - prefix_len);
+    return finish_create_leaf(cb, *values[0].second);
   }
   size_t common_prefix_len_s;
-  td::bitstring::bits_memcmp(values.front().first + prefix_len, values.back().first + prefix_len,
-                             total_key_len - prefix_len, &common_prefix_len_s);
+  td::bitstring::bits_memcmp(values.front().first + prefix_len, values.back().first + prefix_len, key_bits - prefix_len,
+                             &common_prefix_len_s);
   int common_prefix_len = static_cast<int>(common_prefix_len_s);
-  CHECK(prefix_len + common_prefix_len < total_key_len);
+  CHECK(prefix_len + common_prefix_len < key_bits);
   size_t idx = 0;
   while (values[idx].first[prefix_len + common_prefix_len] == 0) {
     ++idx;
   }
-  Ref<Cell> left = dict_build(values.substr(0, idx), total_key_len, prefix_len + common_prefix_len + 1);
-  Ref<Cell> right = dict_build(values.substr(idx), total_key_len, prefix_len + common_prefix_len + 1);
+  Ref<Cell> left = dict_build(values.substr(0, idx), prefix_len + common_prefix_len + 1);
+  Ref<Cell> right = dict_build(values.substr(idx), prefix_len + common_prefix_len + 1);
   CellBuilder cb;
-  append_dict_label(cb, values[0].first + prefix_len, common_prefix_len, total_key_len - prefix_len);
-  if (!(cb.store_ref_bool(std::move(left)) && cb.store_ref_bool(std::move(right)))) {
-    throw VmError{Excno::dict_err, "cannot store branch references into a dictionary fork cell"};
-  }
-  return cb.finalize();
+  append_dict_label(cb, values[0].first + prefix_len, common_prefix_len, key_bits - prefix_len);
+  return finish_create_fork(cb, std::move(left), std::move(right), key_bits - prefix_len - common_prefix_len);
 }
 
-// Based on DictionaryFixed::dict_combine_with, but dict2 is replaced with a list of values, mode is false
-Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values2,
-                                    td::BitPtr key_buffer, int n, int total_key_len, int skip1) {
-  int prefix_len = total_key_len - n;
+// Like dict_combine_with, but the second tree is supplied as sorted updates.
+Ref<Cell> DictionaryFixed::dict_multiset(Ref<Cell> dict1,
+                                         td::Span<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values2,
+                                         td::BitPtr key_buffer, int n, int skip1, SetMode mode) const {
+  int prefix_len = key_bits - n;
   for (auto& [k, _] : values2) {
     CHECK(td::bitstring::bits_memcmp(k, key_buffer - prefix_len, prefix_len) == 0);
   }
   if (dict1.is_null()) {
-    return dict_build(values2, total_key_len, prefix_len);
+    if (mode == SetMode::Replace && !values2.empty()) {
+      throw CombineError{};
+    }
+    return dict_build(values2, prefix_len);
   }
   if (values2.empty()) {
     assert(!skip1);
@@ -1846,13 +1874,13 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
   }
   size_t common_prefix_len_s;
   td::bitstring::bits_memcmp(values2.front().first + prefix_len, values2.back().first + prefix_len,
-                             total_key_len - prefix_len, &common_prefix_len_s);
+                             key_bits - prefix_len, &common_prefix_len_s);
   int common_prefix_len = static_cast<int>(common_prefix_len_s);
-  assert(prefix_len + common_prefix_len < total_key_len || values2.size() == 1);
+  assert(prefix_len + common_prefix_len < key_bits || values2.size() == 1);
   // both dictionaries non-empty
   // skip1: remove that much first bits from all keys in dictionary dict1 (its keys are actually n + skip1 bits long)
   // resulting dictionary will have n-bit keys
-  LabelParser label1{dict1, n + skip1, LabelParser::chk_all};
+  LabelParser label1{dict1, n + skip1, label_mode()};
   int l1 = label1.l_bits - skip1, l2 = (int)common_prefix_len;
   assert(l1 >= 0 && l2 >= 0);
   assert(!skip1 || label1.common_prefix_len(key_buffer - skip1, skip1) == skip1);
@@ -1861,6 +1889,9 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
   assert(c >= 0 && c <= l1 && c <= l2);
   if (c < l1 && c < l2) {
     // the two dictionaries have disjoint keys
+    if (mode == SetMode::Replace) {
+      throw CombineError{};
+    }
     CellBuilder cb;
     append_dict_label(cb, key_buffer + c + 1, l1 - c - 1, n - c - 1);
     if (!cell_builder_add_slice_bool(cb, *label1.remainder)) {
@@ -1870,27 +1901,17 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
     dict1 = cb.finalize();
     // cb.reset(); // included into finalize();
     // now dict1 has been "pruned" -- first skip1+c+1 bits removed from its root egde label
-    Ref<Cell> dict2 = dict_build(values2, total_key_len, prefix_len + c + 1);
+    Ref<Cell> dict2 = dict_build(values2, prefix_len + c + 1);
     if (!values2[0].first[prefix_len + c]) {
       std::swap(dict1, dict2);
     }
     // put dict1 into the left tree (with smaller labels), dict2 into the right tree
     append_dict_label(cb, key_buffer, c, n);
-    if (!(cb.store_ref_bool(std::move(dict1)) && cb.store_ref_bool(std::move(dict2)))) {
-      throw VmError{Excno::dict_err, "cannot store branch references into a dictionary fork cell"};
-    }
-    return cb.finalize();
+    return finish_create_fork(cb, std::move(dict1), std::move(dict2), n - c);
   }
 
-  auto combine_func = [&](CellBuilder& cb, const Ref<CellBuilder>& cb2) -> bool {
-    if (cb2.is_null()) {
-      return false;
-    }
-    cb.append_builder(*cb2);
-    return true;
-  };
   size_t idx = 0;
-  while (prefix_len + common_prefix_len < total_key_len && idx < values2.size() &&
+  while (prefix_len + common_prefix_len < key_bits && idx < values2.size() &&
          values2[idx].first[prefix_len + common_prefix_len] == 0) {
     ++idx;
   }
@@ -1903,28 +1924,28 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
     append_dict_label(cb, key_buffer, c, n);
     if (c == n) {
       // our two dictionaries are in fact leafs with matching edge labels (keys)
-      if (!combine_func(cb, values2[0].second)) {
+      if (mode == SetMode::Add) {
+        throw CombineError{};
+      }
+      if (values2[0].second.is_null()) {
         // alas, the two values did not combine, this key will be absent from resulting dictionary
         return {};
       }
-      return cb.finalize();
+      return finish_create_leaf(cb, *values2[0].second);
     }
     assert(c < n);
     key_buffer += c + 1;
     key_buffer[-1] = 0;
     // combine left subtrees
-    auto c1 = dict_multiset(label1.remainder->prefetch_ref(0), values2_left, key_buffer, n - c - 1, total_key_len, 0);
+    auto c1 = dict_multiset(label1.remainder->prefetch_ref(0), values2_left, key_buffer, n - c - 1, 0, mode);
     key_buffer[-1] = 1;
     // combine right subtrees
-    auto c2 = dict_multiset(label1.remainder->prefetch_ref(1), values2_right, key_buffer, n - c - 1, total_key_len, 0);
+    auto c2 = dict_multiset(label1.remainder->prefetch_ref(1), values2_right, key_buffer, n - c - 1, 0, mode);
     label1.remainder.clear();
     // c1 and c2 are merged left and right children of dict1 and dict2
     if (!c1.is_null() && !c2.is_null()) {
       // both children non-empty, simply put them into the new node
-      if (!(cb.store_ref_bool(std::move(c1)) && cb.store_ref_bool(std::move(c2)))) {
-        throw VmError{Excno::dict_err, "cannot store branch references into a dictionary fork cell"};
-      }
-      return cb.finalize();
+      return finish_create_fork(cb, std::move(c1), std::move(c2), n - c);
     }
     if (c1.is_null() && c2.is_null()) {
       return {};  // both children empty, resulting dictionary also empty
@@ -1935,7 +1956,7 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
     if (sw) {
       c1 = std::move(c2);
     }
-    LabelParser label3{std::move(c1), n - c - 1, LabelParser::chk_all};
+    LabelParser label3{std::move(c1), n - c - 1, label_mode()};
     label3.extract_label_to(key_buffer);
     key_buffer -= c + 1;
     // store combined label for the new edge
@@ -1959,18 +1980,15 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
     bool sw = key_buffer[c];
     if (!sw) {
       // merge c1 with dict2
-      c1 = dict_multiset(std::move(c1), values2, key_buffer + c + 1, n - c - 1, total_key_len, 0);
+      c1 = dict_multiset(std::move(c1), values2, key_buffer + c + 1, n - c - 1, 0, mode);
     } else {
       // merge c2 with dict2
-      c2 = dict_multiset(std::move(c2), values2, key_buffer + c + 1, n - c - 1, total_key_len, 0);
+      c2 = dict_multiset(std::move(c2), values2, key_buffer + c + 1, n - c - 1, 0, mode);
     }
     if (!c1.is_null() && !c2.is_null()) {
       CellBuilder cb;
       append_dict_label(cb, key_buffer, c, n);
-      if (!(cb.store_ref_bool(std::move(c1)) && cb.store_ref_bool(std::move(c2)))) {
-        throw VmError{Excno::dict_err, "cannot store branch references into a dictionary fork cell"};
-      }
-      return cb.finalize();
+      return finish_create_fork(cb, std::move(c1), std::move(c2), n - c);
     }
     // one of children is empty, have to merge root edges
     key_buffer[c] = !sw;
@@ -1978,7 +1996,7 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
       std::swap(c1, c2);
     }
     assert(!c1.is_null() && c2.is_null());
-    LabelParser label3{std::move(c1), n - c - 1, LabelParser::chk_all};
+    LabelParser label3{std::move(c1), n - c - 1, label_mode()};
     label3.extract_label_to(key_buffer + c + 1);
     CellBuilder cb;
     append_dict_label(cb, key_buffer, c + 1 + label3.l_bits, n);
@@ -1989,25 +2007,25 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
     return cb.finalize();
   } else {
     assert(c == l2 && c < l1);
+    if (mode == SetMode::Replace) {
+      throw CombineError{};
+    }
     // have to merge dict1 with one of the children of dict2
     bool sw = key_buffer[c];
     Ref<Cell> c1, c2;
     if (!sw) {
       // merge dict1 with c1
-      c1 = dict_multiset(std::move(dict1), values2_left, key_buffer + c + 1, n - c - 1, total_key_len, skip1 + c + 1);
-      c2 = dict_build(values2_right, total_key_len, prefix_len + l2 + 1);
+      c1 = dict_multiset(std::move(dict1), values2_left, key_buffer + c + 1, n - c - 1, skip1 + c + 1, mode);
+      c2 = dict_build(values2_right, prefix_len + l2 + 1);
     } else {
       // merge dict1 with c2
-      c2 = dict_multiset(std::move(dict1), values2_right, key_buffer + c + 1, n - c - 1, total_key_len, skip1 + c + 1);
-      c1 = dict_build(values2_left, total_key_len, prefix_len + l2 + 1);
+      c2 = dict_multiset(std::move(dict1), values2_right, key_buffer + c + 1, n - c - 1, skip1 + c + 1, mode);
+      c1 = dict_build(values2_left, prefix_len + l2 + 1);
     }
     if (!c1.is_null() && !c2.is_null()) {
       CellBuilder cb;
       append_dict_label(cb, key_buffer, c, n);
-      if (!(cb.store_ref_bool(std::move(c1)) && cb.store_ref_bool(std::move(c2)))) {
-        throw VmError{Excno::dict_err, "cannot store branch references into a dictionary fork cell"};
-      }
-      return cb.finalize();
+      return finish_create_fork(cb, std::move(c1), std::move(c2), n - c);
     }
     // one of children is empty, have to merge root edges
     key_buffer[c] = !sw;
@@ -2015,7 +2033,7 @@ Ref<Cell> Dictionary::dict_multiset(Ref<Cell> dict1, td::Span<std::pair<td::Cons
       std::swap(c1, c2);
     }
     assert(!c1.is_null() && c2.is_null());
-    LabelParser label3{std::move(c1), n - c - 1, LabelParser::chk_all};
+    LabelParser label3{std::move(c1), n - c - 1, label_mode()};
     label3.extract_label_to(key_buffer + c + 1);
     CellBuilder cb;
     append_dict_label(cb, key_buffer, c + 1 + label3.l_bits, n);
@@ -2307,6 +2325,24 @@ bool DictionaryFixed::check_for_each(const foreach_func_t& foreach_func, bool in
                              shuffle);
 }
 
+td::Status DictionaryFixed::check_for_each(const foreach_func_status_t& foreach_func, bool invert_first, bool shuffle) {
+  td::Status status = td::Status::OK();
+  bool ok = check_for_each(
+      [&](Ref<CellSlice> value, td::ConstBitPtr key, int key_len) {
+        auto S = foreach_func(std::move(value), key, key_len);
+        if (S.is_error()) {
+          status = std::move(S);
+          return false;
+        }
+        return true;
+      },
+      invert_first, shuffle);
+  if (!ok && status.is_ok()) {
+    status = td::Status::Error("check_for_each failed");
+  }
+  return status;
+}
+
 static inline bool set_bit(td::BitPtr ptr, bool value = true) {
   *ptr = value;
   return true;
@@ -2324,20 +2360,20 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
     }
     assert(!skip2);
     // dict1 empty, dict2 non-empty -> parse label of dict2
-    LabelParser label{dict2, n, label_mode()};
+    LabelParser label(dict2, n, label_mode(), mode & check_new_canonical_labels);
     label.extract_label_to(key_buffer);
     if (label.l_bits >= n) {
       assert(label.l_bits == n);
       // leaf in dict2, empty dict1
       auto key = key_buffer + label.l_bits - total_key_len;
-      if ((mode & 2) && !check_leaf(label.remainder, key, total_key_len)) {
+      if ((mode & check_new_aug) && !check_leaf(label.remainder, key, total_key_len)) {
         throw VmError{Excno::dict_err, "invalid leaf in the second dictionary being compared"};
       }
       return diff_func(key, total_key_len, {}, std::move(label.remainder));
     }
     n -= label.l_bits + 1;
     key_buffer += label.l_bits + 1;
-    if ((mode & 2) && !check_fork_raw(label.remainder, n + 1)) {
+    if ((mode & check_new_aug) && !check_fork_raw(label.remainder, n + 1)) {
       throw VmError{Excno::dict_err, "invalid fork in the second dictionary being compared"};
     }
     // compare {} with each of children of dict2
@@ -2357,14 +2393,14 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
       assert(label.l_bits == n);
       // leaf in dict1, empty dict2
       auto key = key_buffer + label.l_bits - total_key_len;
-      if ((mode & 1) && !check_leaf(label.remainder, key, total_key_len)) {
+      if ((mode & check_old_aug) && !check_leaf(label.remainder, key, total_key_len)) {
         throw VmError{Excno::dict_err, "invalid leaf in the first dictionary being compared"};
       }
       return diff_func(key, total_key_len, std::move(label.remainder), {});
     }
     n -= label.l_bits + 1;
     key_buffer += label.l_bits + 1;
-    if ((mode & 1) && !check_fork_raw(label.remainder, n + 1)) {
+    if ((mode & check_old_aug) && !check_fork_raw(label.remainder, n + 1)) {
       throw VmError{Excno::dict_err, "invalid fork in the first dictionary being compared"};
     }
     // compare each of children of dict1 with {}
@@ -2381,7 +2417,8 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
     // dictionaries match, subtree comparison not necessary
     return true;
   }
-  LabelParser label1{dict1, n + skip1, label_mode()}, label2{dict2, n + skip2, label_mode()};
+  LabelParser label1{dict1, n + skip1, label_mode()};
+  LabelParser label2(dict2, n + skip2, label_mode(), mode & check_new_canonical_labels);
   int l1 = label1.l_bits - skip1, l2 = label2.l_bits - skip2;
   assert(l1 >= 0 && l2 >= 0);
   assert(!skip1 || label1.common_prefix_len(key_buffer - skip1, skip1) == skip1);
@@ -2409,10 +2446,10 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
     if (c == n) {
       // our two dictionaries are in fact leafs with matching edge labels (keys)
       auto key = key_buffer + n - total_key_len;
-      if ((mode & 1) && !check_leaf(label1.remainder, key, total_key_len)) {
+      if ((mode & check_old_aug) && !check_leaf(label1.remainder, key, total_key_len)) {
         throw VmError{Excno::dict_err, "invalid leaf in the first dictionary being compared"};
       }
-      if ((mode & 2) && !check_leaf(label2.remainder, key, total_key_len)) {
+      if ((mode & check_new_aug) && !check_leaf(label2.remainder, key, total_key_len)) {
         throw VmError{Excno::dict_err, "invalid leaf in the second dictionary being compared"};
       }
       return label1.remainder->contents_equal(*label2.remainder) ||
@@ -2421,10 +2458,10 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
     assert(c < n);
     key_buffer += c + 1;
     n -= c + 1;
-    if ((mode & 1) && !check_fork_raw(label1.remainder, n + 1)) {
+    if ((mode & check_old_aug) && !check_fork_raw(label1.remainder, n + 1)) {
       throw VmError{Excno::dict_err, "invalid fork in the first dictionary being compared"};
     }
-    if ((mode & 2) && !check_fork_raw(label2.remainder, n + 1)) {
+    if ((mode & check_new_aug) && !check_fork_raw(label2.remainder, n + 1)) {
       throw VmError{Excno::dict_err, "invalid fork in the second dictionary being compared"};
     }
     for (unsigned sw = 0; sw <= 1; sw++) {
@@ -2440,7 +2477,7 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
   if (c == l1) {
     assert(c < l2);
     dict1.clear();
-    if ((mode & 1) && !check_fork_raw(label1.remainder, n - c)) {
+    if ((mode & check_old_aug) && !check_fork_raw(label1.remainder, n - c)) {
       throw VmError{Excno::dict_err, "invalid fork in the first dictionary being compared"};
     }
     // children of root node of dict1
@@ -2470,7 +2507,7 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
     assert(c == l2 && c < l1);
     dict2.clear();
     label2.skip_label();  // dict2 had shorter label anyway, label1 is already unpacked
-    if ((mode & 2) && !check_fork_raw(label2.remainder, n - c)) {
+    if ((mode & check_new_aug) && !check_fork_raw(label2.remainder, n - c)) {
       throw VmError{Excno::dict_err, "invalid fork in the second dictionary being compared"};
     }
     // children of root node of dict2
@@ -2498,7 +2535,7 @@ bool DictionaryFixed::dict_scan_diff(Ref<Cell> dict1, Ref<Cell> dict2, td::BitPt
   }
 }
 
-bool DictionaryFixed::scan_diff(DictionaryFixed& dict2, const scan_diff_func_t& diff_func, int check_augm) {
+bool DictionaryFixed::scan_diff(DictionaryFixed& dict2, const scan_diff_func_t& diff_func, int check_mode) {
   force_validate();
   dict2.force_validate();
   int key_len = get_key_bits();
@@ -2508,7 +2545,7 @@ bool DictionaryFixed::scan_diff(DictionaryFixed& dict2, const scan_diff_func_t& 
   unsigned char key_buffer[max_key_bytes];
   try {
     return dict_scan_diff(get_root_cell(), dict2.get_root_cell(), td::BitPtr{key_buffer}, key_len, key_len, diff_func,
-                          check_augm);
+                          check_mode);
   } catch (CombineError) {
     return false;
   }
@@ -2987,6 +3024,10 @@ Ref<Cell> AugmentedDictionary::finish_create_leaf(CellBuilder& cb, const CellSli
   return cb.finalize();
 }
 
+Ref<Cell> AugmentedDictionary::finish_create_leaf(CellBuilder& cb, const CellBuilder& value) const {
+  return finish_create_leaf(cb, value.as_cellslice());
+}
+
 Ref<Cell> AugmentedDictionary::finish_create_fork(CellBuilder& cb, Ref<Cell> c1, Ref<Cell> c2, int n) const {
   assert(n > 0);
   if (!(cb.store_ref_bool(c1) && cb.store_ref_bool(c2))) {
@@ -3130,6 +3171,11 @@ bool AugmentedDictionary::set_builder(td::ConstBitPtr key, int key_len, const Ce
   return set(key, key_len, load_cell_slice(value.finalize_copy()), mode);
 }
 
+bool AugmentedDictionary::multiset(td::MutableSpan<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> new_values,
+                                   SetMode mode) {
+  return DictionaryFixed::multiset(new_values, mode);
+}
+
 bool AugmentedDictionary::check_for_each_extra(const foreach_extra_func_t& foreach_extra_func, bool invert_first) {
   force_validate();
   const auto& augm = aug;
@@ -3139,6 +3185,31 @@ bool AugmentedDictionary::check_for_each_extra(const foreach_extra_func_t& forea
     return extra.not_null() && foreach_extra_func(std::move(value_extra), std::move(extra), key, key_len);
   };
   return DictionaryFixed::check_for_each(foreach_func, invert_first);
+}
+
+td::Status AugmentedDictionary::check_for_each_extra(const foreach_extra_func_status_t& foreach_extra_func,
+                                                     bool invert_first) {
+  force_validate();
+  const auto& augm = aug;
+  td::Status status = td::Status::OK();
+  foreach_func_t foreach_func = [&](Ref<CellSlice> value_extra, td::ConstBitPtr key, int key_len) {
+    auto extra = augm.extract_extra(value_extra.write());
+    if (extra.is_null()) {
+      status = td::Status::Error("failed to extract extra");
+      return false;
+    }
+    auto S = foreach_extra_func(std::move(value_extra), std::move(extra), key, key_len);
+    if (S.is_error()) {
+      status = std::move(S);
+      return false;
+    }
+    return true;
+  };
+  bool ok = DictionaryFixed::check_for_each(foreach_func, invert_first);
+  if (!ok && status.is_ok()) {
+    status = td::Status::Error("check_for_each_extra failed");
+  }
+  return status;
 }
 
 std::pair<Ref<CellSlice>, Ref<CellSlice>> AugmentedDictionary::dict_traverse_extra(

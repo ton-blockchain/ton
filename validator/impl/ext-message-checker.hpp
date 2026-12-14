@@ -64,6 +64,9 @@ class ExtMessageChecker : public td::actor::Actor {
   td::actor::Task<CheckOutcome> check(td::BufferSlice data, block::SizeLimitsConfig::ExtMsgLimits limits,
                                       td::Ref<MasterchainState> mc_state);
 
+  // Destroy actor after all checks finish
+  void destroy();
+
   void alarm() override;
 
  private:
@@ -93,7 +96,7 @@ class ExtMessageChecker : public td::actor::Actor {
   // logging to reconstruct the same detailed error message as before (the VM is deterministic).
   td::Status run_message(WorkchainId wc, block::Account acc,
                          const std::function<td::Result<block::Account>()> &rebuild_account, UnixTime utime,
-                         LogicalTime lt, const td::Ref<vm::Cell> &msg_root, ExecConfigPair &exec_config);
+                         LogicalTime lt, const td::Ref<ExtMessage> &msg, ExecConfigPair &exec_config);
 
   struct CachedState {
     BlockIdExt block_id;
@@ -111,6 +114,9 @@ class ExtMessageChecker : public td::actor::Actor {
     LogicalTime lt{0};
   };
   td::actor::Task<ResolvedState> resolve_state(td::Ref<MasterchainState> mc_state, AccountIdPrefixFull prefix);
+
+  bool destroying_ = false;
+  size_t inflight_checks_ = 0;
 };
 
 }  // namespace ton::validator

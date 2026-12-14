@@ -144,24 +144,6 @@ adnl.stats.localId short_id:int256
 adnl.stats timestamp:double local_ids:(vector adnl.stats.localId) = adnl.Stats;
 
 ---functions---
-
-
----types---
-
-rldp2.messagePart transfer_id:int256 fec_type:fec.Type part:int total_size:long seqno:int data:bytes = rldp2.MessagePart;
-rldp2.confirm transfer_id:int256 part:int max_seqno:int received_mask:int received_count:int = rldp2.MessagePart;
-rldp2.complete transfer_id:int256 part:int = rldp2.MessagePart;
-
-rldp.messagePart transfer_id:int256 fec_type:fec.Type part:int total_size:long seqno:int data:bytes = rldp.MessagePart;
-rldp.confirm transfer_id:int256 part:int seqno:int = rldp.MessagePart;
-rldp.complete transfer_id:int256 part:int = rldp.MessagePart;
-
-rldp.message id:int256 data:bytes = rldp.Message;
-rldp.query query_id:int256 max_answer_size:long timeout:int data:bytes = rldp.Message;
-rldp.answer query_id:int256 data:bytes = rldp.Message;
-
-
----functions---
 ---types---
 dht.node id:PublicKey addr_list:adnl.addressList version:int signature:bytes = dht.Node;
 dht.nodes nodes:(vector dht.node) = dht.Nodes;
@@ -229,7 +211,7 @@ overlay.broadcastFec.partId broadcast_hash:int256 data_hash:int256 seqno:int = o
 
 overlay.broadcast.toSign hash:int256 date:int = overlay.broadcast.ToSign;
 
-overlay.memberCertificateId node:adnl.id.short flags:int slot:int expire_at:int = overlay.MemberCertificateId;
+// Legacy membership certificates are parsed for compatibility, but no longer grant overlay membership.
 overlay.memberCertificate issued_by:PublicKey flags:int slot:int expire_at:int signature:bytes = overlay.MemberCertificate;
 overlay.emptyMemberCertificate = overlay.MemberCertificate;
 overlay.certificate issued_by:PublicKey expire_at:int max_size:int signature:bytes = overlay.Certificate;
@@ -354,37 +336,20 @@ tonNode.data data:bytes = tonNode.Data;
 
 tonNode.externalMessage data:bytes = tonNode.ExternalMessage;
 
-tonNode.newShardBlock block:tonNode.blockIdExt cc_seqno:int data:bytes = tonNode.NewShardBlock;
-
-tonNode.blockBroadcastCompressed.data signatures:(vector tonNode.blockSignature) proof_data:bytes = tonNode.blockBroadcaseCompressed.Data;
-
-tonNode.blockBroadcast id:tonNode.blockIdExt catchain_seqno:int validator_set_hash:int
-              signatures:(vector tonNode.blockSignature)
-              proof:bytes data:bytes = tonNode.Broadcast;
-tonNode.blockBroadcastCompressed id:tonNode.blockIdExt catchain_seqno:int validator_set_hash:int
-              flags:# compressed:bytes = tonNode.Broadcast;
-tonNode.blockBroadcastCompressedV2 id:tonNode.blockIdExt signature_set:tonNode.SignatureSet flags:# proof:bytes data_compressed:bytes = tonNode.Broadcast;
 tonNode.finalityBroadcastId id:tonNode.blockIdExt = tonNode.FinalityBroadcastId;
 tonNode.blockFinalityBroadcast id:tonNode.blockIdExt signature_set:tonNode.SignatureSet = tonNode.Broadcast;
 tonNode.externalMessageBroadcast message:tonNode.externalMessage = tonNode.Broadcast;
-tonNode.newShardBlockBroadcast block:tonNode.newShardBlock = tonNode.Broadcast;
 // signature may be empty, at least for now
-tonNode.newBlockCandidateBroadcast id:tonNode.blockIdExt catchain_seqno:int validator_set_hash:int
-              collator_signature:tonNode.blockSignature data:bytes = tonNode.Broadcast;
 tonNode.newBlockCandidateBroadcastCompressed id:tonNode.blockIdExt catchain_seqno:int validator_set_hash:int
               collator_signature:tonNode.blockSignature flags:# compressed:bytes = tonNode.Broadcast;
 tonNode.newBlockCandidateBroadcastCompressedV2 id:tonNode.blockIdExt catchain_seqno:int validator_set_hash:int
               collator_signature:tonNode.blockSignature flags:# compressed:bytes = tonNode.Broadcast;
 
-// optimistic broadcast of response to tonNode.getOutMsgQueueProof with dst_shard, block and limits arguments
-tonNode.outMsgQueueProofBroadcast dst_shard:tonNode.shardId block:tonNode.blockIdExt
-              limits:ImportedMsgQueueLimits proof:tonNode.OutMsgQueueProof = tonNode.Broadcast;
-
 tonNode.shardPublicOverlayId workchain:int shard:long zero_state_file_hash:int256 = tonNode.ShardPublicOverlayId;
 
 tonNode.privateBlockOverlayId zero_state_file_hash:int256 nodes:(vector int256) = tonNode.PrivateBlockOverlayId;
 tonNode.customOverlayId zero_state_file_hash:int256 name:string nodes:(vector int256) = tonNode.CustomOverlayId;
-tonNode.fastSyncOverlayId zero_state_file_hash:int256 shard:tonNode.shardId = tonNode.FastSyncOverlayId;
+tonNode.protectedOverlayId#1af10554 zero_state_file_hash:int256 shard:tonNode.shardId = tonNode.ProtectedOverlayId;
 
 tonNode.keyBlocks blocks:(vector tonNode.blockIdExt) incomplete:Bool error:Bool = tonNode.KeyBlocks;
 
@@ -410,7 +375,6 @@ tonNode.outMsgQueueProof queue_proofs:bytes block_state_proofs:bytes msg_counts:
 tonNode.outMsgQueueProofEmpty = tonNode.OutMsgQueueProof;
 
 tonNode.forgetPeer = tonNode.ForgetPeer;
-tonNode.newFastSyncMemberCertificate adnl_id:int256 certificate:overlay.MemberCertificate = tonNode.NewFastSyncMemberCertificate;
 
 
 ---functions---
@@ -604,13 +568,15 @@ engine.dht.config dht:(vector engine.dht) gc:engine.gc = engine.dht.Config;
 engine.validator.fullNodeMaster port:int adnl:int256 = engine.validator.FullNodeMaster;
 engine.validator.fullNodeSlave ip:int port:int adnl:PublicKey = engine.validator.FullNodeSlave;
 engine.validator.fullNodeConfig ext_messages_broadcast_disabled:Bool = engine.validator.FullNodeConfig;
-engine.validator.fastSyncMemberCertificate adnl_id:int256 certificate:overlay.MemberCertificate = engine.validator.FastSyncMemberCertificate;
-engine.validator.fastSyncOverlayClient adnl_id:int256 slot:int = engine.validator.FastSyncOverlayClient;
 engine.validator.collatorNodeWhitelist enabled:Bool adnl_ids:(vector int256) = engine.validator.CollatorNodeWhitelist;
-engine.validator.extraConfig state_serializer_enabled:Bool fast_sync_member_certificates:(vector engine.validator.fastSyncMemberCertificate)
+engine.validator.extMessagePoolConfig max_mempool_messages:int
+    num_regular_checkers:int num_priority_checkers:int max_admission_waiters:int
+    max_ext_msg_per_addr:int max_ext_msg_per_addr_time_window:double
+    local_ls_message_priority:int = engine.validator.ExtMessagePoolConfig;
+engine.validator.extraConfig state_serializer_enabled:Bool
     collator_node_whitelist:engine.validator.collatorNodeWhitelist
-    fast_sync_overlay_clients:(vector engine.validator.fastSyncOverlayClient) = engine.validator.ExtraConfig;
-engine.validator.config out_port:int addrs:(vector engine.Addr) adnl:(vector engine.adnl)
+    ext_message_pool_config:engine.validator.extMessagePoolConfig = engine.validator.ExtraConfig;
+engine.validator.config addrs:(vector engine.Addr) adnl:(vector engine.adnl)
         dht:(vector engine.dht)
         validators:(vector engine.validator) collators:(vector int256)
         fullnode:int256 fullnodeslaves:(vector engine.validator.fullNodeSlave)
@@ -623,15 +589,22 @@ engine.validator.config out_port:int addrs:(vector engine.Addr) adnl:(vector eng
 
 engine.validator.customOverlayNode adnl_id:int256 msg_sender:Bool msg_sender_priority:int block_sender:Bool accept_queries:Bool = engine.validator.CustomOverlayNode;
 engine.validator.customOverlay name:string nodes:(vector engine.validator.customOverlayNode) sender_shards:(vector tonNode.shardId)
-    skip_public_msg_send:Bool use_quic:Bool send_queries:Bool = engine.validator.CustomOverlay;
+    skip_public_msg_send:Bool send_queries:Bool = engine.validator.CustomOverlay;
 engine.validator.customOverlaysConfig overlays:(vector engine.validator.customOverlay) = engine.validator.CustomOverlaysConfig;
+
+engine.validator.collatorOptions.paramLimits underload:int soft_limit:int hard_limit:int = engine.validator.collatorOptions.ParamLimits;
 
 engine.validator.collatorOptions
   deferring_enabled:Bool defer_messages_after:int defer_out_queue_size_limit:long
   dispatch_phase_2_max_total:int dispatch_phase_3_max_total:int
   dispatch_phase_2_max_per_initiator:int dispatch_phase_3_max_per_initiator:int
   whitelist:(vector string) prioritylist:(vector string)
-  force_full_collated_data:Bool ignore_collated_data_limits:Bool = engine.validator.CollatorOptions;
+  force_full_collated_data:Bool ignore_collated_data_limits:Bool
+  block_limits_bytes:engine.validator.collatorOptions.paramLimits
+  block_limits_gas:engine.validator.collatorOptions.paramLimits
+  block_limits_lt_delta:engine.validator.collatorOptions.paramLimits
+  block_limits_collated_data:engine.validator.collatorOptions.paramLimits
+  = engine.validator.CollatorOptions;
 
 engine.validator.collatorsList.collator adnl_id:int256 = engine.validator.collatorsList.Collator;
 engine.validator.collatorsList collators:(vector engine.validator.collatorsList.collator) disable_self_collate:Bool
@@ -641,6 +614,9 @@ engine.validator.shardBlockVerifierConfig.shard shard_id:(tonNode.shardId) trust
     required_confirms:int = engine.validator.shardBlockVerifierConfig.Shard;
 engine.validator.shardBlockVerifierConfig shards:(vector engine.validator.shardBlockVerifierConfig.shard)
     = engine.validator.ShardBlockVerifierConfig;
+
+engine.validator.registryVotingConfig.node adnl_id:int256 roles_add:int roles_remove:int = engine.validator.registryVotingConfig.Node;
+engine.validator.registryVotingConfig nodes:(vector engine.validator.registryVotingConfig.node) = engine.validator.RegistryVotingConfig;
 
 ---functions---
 
@@ -695,8 +671,8 @@ engine.validator.shardOverlayStats.neighbour id:string verison_major:int version
     roundtrip:double unreliability:double = engine.validator.shardOverlayStats.Neighbour;
 engine.validator.shardOverlayStats shard:string active:Bool
     neighbours:(vector engine.validator.shardOverlayStats.neighbour) = engine.validator.ShardOverlayStats;
-engine.validator.fastSyncOverlayStats shard:string validators_adnl:(vector int256) root_public_keys:(vector int256)
-    member_certificate:overlay.MemberCertificate receive_broadcasts:Bool = engine.validator.FastSyncOverlayStats;
+engine.validator.protectedOverlayStats shard:string validators_adnl:(vector int256)
+    receive_broadcasts:Bool = engine.validator.ProtectedOverlayStats;
 
 engine.validator.onePerfTimerStat time:int min:double avg:double max:double = engine.validator.OnePerfTimerStat;
 engine.validator.perfTimerStatsByName name:string stats:(vector engine.validator.OnePerfTimerStat) = engine.validator.PerfTimerStatsByName;
@@ -789,83 +765,18 @@ engine.validator.setCollatorsList list:engine.validator.collatorsList = engine.v
 engine.validator.clearCollatorsList = engine.validator.Success;
 engine.validator.showCollatorsList = engine.validator.CollatorsList;
 
-engine.validator.signOverlayMemberCertificate sign_by:int256 adnl_id:int256 slot:int expire_at:int = overlay.MemberCertificate;
-engine.validator.importFastSyncMemberCertificate adnl_id:int256 certificate:overlay.MemberCertificate = engine.validator.Success;
-engine.validator.addFastSyncClient adnl_id:int256 slot:int = engine.validator.Success;
-engine.validator.delFastSyncClient adnl_id:int256 = engine.validator.Success;
-
 engine.validator.setShardBlockVerifierConfig config:engine.validator.shardBlockVerifierConfig = engine.validator.Success;
 engine.validator.showShardBlockVerifierConfig = engine.validator.ShardBlockVerifierConfig;
+
+engine.validator.setRegistryVotingConfig config:engine.validator.registryVotingConfig = engine.validator.Success;
+engine.validator.showRegistryVotingConfig = engine.validator.RegistryVotingConfig;
 
 engine.validator.waitForLiteServer = engine.validator.Success;
 engine.validator.waitForInitialSync = engine.validator.Success;
 
----types---
-
-storage.pong = storage.Pong;
-storage.ok = Ok;
-
-storage.state will_upload:Bool want_download:Bool = storage.State;
-storage.piece proof:bytes data:bytes = storage.Piece;
-storage.torrentInfo data:bytes = storage.TorrentInfo;
-
-storage.updateInit have_pieces:bytes have_pieces_offset:int state:storage.State = storage.Update;
-storage.updateHavePieces piece_id:(vector int) = storage.Update;
-storage.updateState state:storage.State = storage.Update;
-
----functions---
-
-storage.ping session_id:long = storage.Pong;
-storage.addUpdate session_id:long seqno:int update:storage.Update = Ok;
-
-storage.getTorrentInfo = storage.TorrentInfo;
-storage.getPiece piece_id:int = storage.Piece;
+engine.validator.setExtMessagePoolOptions config:engine.validator.extMessagePoolConfig = engine.validator.Success;
 
 ---types---
-
-http.header name:string value:string = http.Header;
-http.payloadPart data:bytes trailer:(vector http.header) last:Bool = http.PayloadPart;
-http.response http_version:string status_code:int reason:string headers:(vector http.header) no_payload:Bool = http.Response;
-http.proxy.capabilities capabilities:long = http.proxy.Capabilities;
-
----functions---
-
-http.request id:int256 method:string url:string http_version:string headers:(vector http.header) = http.Response;
-http.getNextPayloadPart id:int256 seqno:int max_chunk_size:int = http.PayloadPart;
-http.proxy.getCapabilities capabilities:long = http.proxy.Capabilities;
-
----types---
-
-
-http.server.dnsEntry domain:string addr:adnl.id.short = http.server.DnsEntry;
-http.server.host domains:(vector string) ip:int port:int adnl_id:adnl.id.short = http.server.Host;
-
-http.server.config dhs:(vector http.server.dnsEntry) local_hosts:(vector http.server.host) = http.server.Config;
-
----functions---
-
----types---
-
-validatorStats.stats.producer flags:#
-  validator_id:int256 block_status:int
-  candidate_id:flags.0?int256 block_id:flags.0?tonNode.blockIdExt collated_data_hash:flags.0?int256
-  is_accepted:flags.0?Bool is_ours:flags.0?Bool
-  got_block_at:flags.0?double got_block_by:flags.0?int got_submit_at:flags.0?double gen_utime:flags.0?int comment:flags.0?string
-  collation_time:flags.1?double collated_at:flags.1?double collation_cached:flags.1?Bool self_collated:flags.1?Bool collator_node_id:flags.2?int256
-  validation_time:flags.3?double validated_at:flags.3?double validation_cached:flags.3?Bool
-  approved_weight:flags.0?long approved_33pct_at:flags.0?double approved_66pct_at:flags.0?double approvers:flags.0?string
-  signed_weight:flags.0?long signed_33pct_at:flags.0?double signed_66pct_at:flags.0?double signers:flags.0?string
-  serialize_time:flags.4?double deserialize_time:flags.4?double serialized_size:flags.4?int = validatorStats.stats.Producer;
-
-validatorStats.stats.round started_at:double producers:(vector validatorStats.stats.producer) = validatorStats.stats.Round;
-
-validatorStats.stats flags:#
-    session_id:int256 self:int256 block_id:tonNode.blockIdExt cc_seqno:int success:Bool timestamp:double
-    creator:flags.0?int256
-    total_validators:int total_weight:long
-    signatures:flags.0?int signatures_weight:flags.0?long
-    approve_signatures:flags.0?int approve_signatures_weight:flags.0?long
-    first_round:int rounds:(vector validatorStats.stats.round) = validatorStats.Stats;
 
 validatorStats.blockLimitsStatus
     bytes:int gas:int lt_delta:int collated_data_bytes:int
@@ -908,173 +819,14 @@ validatorStats.validatedBlock
     work_time_real_stats:string
     work_time_cpu_stats:string
     storage_stat_cache:validatorStats.storageStatCacheStats
-    parallel_accounts_validation:Bool = validatorStats.ValidatedBlock;
-
-validatorStats.newValidatorGroup.node id:int256 pubkey:PublicKey adnl_id:int256 weight:long = validatorStats.newValidatorGroup.Node;
-validatorStats.newValidatorGroup session_id:int256 shard:tonNode.shardId cc_seqno:int
-    last_key_block_seqno:int started_at:double prev:(vector tonNode.blockIdExt)
-    self_idx:int self:int256 nodes:(vector validatorStats.newValidatorGroup.node) = validatorStats.NewValidatorGroup;
-
-validatorStats.endValidatorGroup.node id:int256 catchain_blocks:int = validatorStats.endValidatorGroup.Node;
-validatorStats.endValidatorGroup session_id:int256 timestamp:double self:int256
-    nodes:(vector validatorStats.endValidatorGroup.node) = validatorStats.EndValidatorGroup;
-
-validatorStats.collatorNodeResponse self:int256 validator_id:int256 timestamp:double
-    block_id:tonNode.blockIdExt original_block_id:tonNode.blockIdExt collated_data_hash:int256
-    = validatorStats.CollatorNodeResponse;
-
-collatorNode.candidate source:PublicKey id:tonNode.blockIdExt data:bytes collated_data:bytes = collatorNode.Candidate;
-collatorNode.compressedCandidate flags:# source:PublicKey id:tonNode.blockIdExt decompressed_size:int data:bytes = collatorNode.Candidate;
-collatorNode.compressedCandidateV2 flags:# source:PublicKey id:tonNode.blockIdExt data:bytes = collatorNode.Candidate;
-collatorNode.pong#5bbf0521 flags:# version:flags.0?int = collatorNode.Pong;
-collatorNode.error code:int message:string = collatorNode.Error;
+    parallel_accounts_validation:Bool
+    wait_validate_global_balance_time:double = validatorStats.ValidatedBlock;
 
 shardBlockVerifier.subscribed flags:# = shardBlockVerifier.Subscribed;
 shardBlockVerifier.confirmBlocks blocks:(vector tonNode.blockIdExt) = shardBlockVerifier.ConfirmBlocks;
 
 ---functions---
-collatorNode.generateBlock shard:tonNode.shardId cc_seqno:int prev_blocks:(vector tonNode.blockIdExt)
-    creator:int256 round:int first_block_round:int priority:int = collatorNode.Candidate;
-collatorNode.requestBlockCallback flags:# block_id:tonNode.BlockIdExt = collatorNode.Candidate;
-collatorNode.ping flags:# = collatorNode.Pong;
-
 shardBlockVerifier.subscribe shard:tonNode.shardId flags:# = shardBlockVerifier.Subscribed;
-
----types---
-
-storage.db.key.torrentList = storage.db.key.TorrentList;
-storage.db.key.torrent hash:int256 = storage.db.key.TorrentShort;
-storage.db.key.torrentMeta hash:int256 = storage.db.key.TorrentMeta;
-storage.db.key.priorities hash:int256 = storage.db.key.Priorities;
-storage.db.key.piecesInDb hash:int256 = storage.db.key.PiecesInDb;
-storage.db.key.pieceInDb hash:int256 idx:long = storage.db.key.PieceInDb;
-storage.db.key.config = storage.db.key.Config;
-
-storage.db.config flags:# download_speed_limit:double upload_speed_limit:double = storage.db.Config;
-storage.db.torrentList torrents:(vector int256) = storage.db.TorrentList;
-storage.db.torrent root_dir:string active_download:Bool active_upload:Bool = storage.db.TorrentShort;
-storage.db.torrentV2 flags:# root_dir:string added_at:int active_download:Bool active_upload:Bool = storage.db.TorrentShort;
-storage.db.priorities actions:(vector storage.PriorityAction) = storage.db.Priorities;
-storage.db.piecesInDb pieces:(vector long) = storage.db.PiecesInDb;
-
-storage.priorityAction.all priority:int = storage.PriorityAction;
-storage.priorityAction.idx idx:long priority:int = storage.PriorityAction;
-storage.priorityAction.name name:string priority:int = storage.PriorityAction;
-
-storage.daemon.config server_key:PublicKey cli_key_hash:int256 provider_address:string adnl_id:PublicKey dht_id:PublicKey = storage.daemon.provider.Config;
-
-storage.daemon.provider.params accept_new_contracts:Bool rate_per_mb_day:string max_span:int
-    minimal_file_size:long maximal_file_size:long = storage.daemon.provider.Params;
-
-storage.provider.db.key.state = storage.provider.db.key.State;
-storage.provider.db.key.contractList = storage.provider.db.key.ContractList;
-storage.provider.db.key.storageContract wc:int addr:int256 = storage.provider.db.key.StorageContract;
-storage.provider.db.key.microchunkTree wc:int addr:int256 = storage.provider.db.key.MicrochunkTree;
-storage.provider.db.key.providerConfig = storage.provider.db.key.ProviderConfig;
-
-storage.provider.db.state last_processed_lt:long = storage.provider.db.State;
-storage.provider.db.contractAddress wc:int addr:int256 = storage.db.ContractAddress;
-storage.provider.db.contractList contracts:(vector storage.provider.db.contractAddress) = storage.db.ContractList;
-storage.provider.db.storageContract torrent_hash:int256 microchunk_hash:int256 created_time:int state:int file_size:long
-    rate:string max_span:int = storage.provider.db.StorageContract;
-storage.provider.db.microchunkTree data:bytes = storage.provider.db.MicrochunkTree;
-
-storage.daemon.queryError message:string = storage.daemon.QueryError;
-storage.daemon.success = storage.daemon.Success;
-
-storage.daemon.torrent
-    hash:int256 flags:#
-    // 0 - info ready
-    // 1 - header ready
-    // 2 - fatal error
-    total_size:flags.0?long description:flags.0?string
-    files_count:flags.1?long included_size:flags.1?long dir_name:flags.1?string
-    downloaded_size:long
-    added_at:int root_dir:string active_download:Bool active_upload:Bool completed:Bool
-    download_speed:double upload_speed:double
-    fatal_error:flags.2?string
-    = storage.daemon.Torrent;
-
-storage.daemon.fileInfo
-    name:string size:long flags:#
-    priority:int
-    downloaded_size:long
-    = storage.daemon.FileInfo;
-
-storage.daemon.torrentFull torrent:storage.daemon.torrent files:(vector storage.daemon.fileInfo) = storage.daemon.TorrentFull;
-storage.daemon.torrentList torrents:(vector storage.daemon.torrent) = storage.daemon.TorrentList;
-storage.daemon.torrentMeta meta:bytes = storage.daemon.TorrentMeta;
-
-storage.daemon.filePiecesInfo name:string range_l:long range_r:long = storage.daemon.FilePiecesInfo;
-storage.daemon.torrentPiecesInfo
-    flags:# // 0 - with file ranges
-    total_pieces:long piece_size:int
-    range_l:long range_r:long piece_ready_bitset:bytes
-    files:flags.0?(vector storage.daemon.filePiecesInfo) // files[0] is header
-    = storage.daemon.TorrentPiecesInfo;
-
-storage.daemon.newContractParams rate:string max_span:int = storage.daemon.NewContractParams;
-storage.daemon.newContractParamsAuto provider_address:string = storage.daemon.NewContractParams;
-storage.daemon.newContractMessage body:bytes rate:string max_span:int = storage.daemon.NewContractMessage;
-
-storage.daemon.peer adnl_id:int256 ip_str:string download_speed:double upload_speed:double ready_parts:long = storage.daemon.Peer;
-storage.daemon.peerList peers:(vector storage.daemon.peer) download_speed:double upload_speed:double total_parts:long = storage.daemon.PeerList;
-
-storage.daemon.prioritySet = storage.daemon.SetPriorityStatus;
-storage.daemon.priorityPending = storage.daemon.SetPriorityStatus;
-
-storage.daemon.keyHash key_hash:int256 = storage.daemon.KeyHash;
-
-storage.daemon.speedLimits download:double upload:double = storage.daemon.SpeedLimits;
-
-storage.daemon.providerConfig max_contracts:int max_total_size:long = storage.daemon.ProviderConfig;
-storage.daemon.contractInfo address:string state:int torrent:int256 created_time:int file_size:long downloaded_size:long
-    rate:string max_span:int client_balance:string contract_balance:string = storage.daemon.ContractInfo;
-storage.daemon.providerInfo address:string balance:string config:storage.daemon.providerConfig
-    contracts_count:int contracts_total_size:long
-    contracts:(vector storage.daemon.contractInfo) = storage.daemon.ProviderInfo;
-storage.daemon.providerAddress address:string = storage.daemon.ProviderAddress;
-
----functions---
-storage.daemon.setVerbosity verbosity:int = storage.daemon.Success;
-storage.daemon.createTorrent path:string description:string allow_upload:Bool copy_inside:Bool flags:# = storage.daemon.TorrentFull;
-storage.daemon.addByHash hash:int256 root_dir:string start_download:Bool allow_upload:Bool priorities:(vector storage.PriorityAction) flags:# = storage.daemon.TorrentFull;
-storage.daemon.addByMeta meta:bytes root_dir:string start_download:Bool allow_upload:Bool priorities:(vector storage.PriorityAction) flags:# = storage.daemon.TorrentFull;
-storage.daemon.setActiveDownload hash:int256 active:Bool = storage.daemon.Success;
-storage.daemon.setActiveUpload hash:int256 active:Bool = storage.daemon.Success;
-
-storage.daemon.getTorrents flags:# = storage.daemon.TorrentList;
-storage.daemon.getTorrentFull hash:int256 flags:# = storage.daemon.TorrentFull;
-storage.daemon.getTorrentMeta hash:int256 flags:# = storage.daemon.TorrentMeta;
-storage.daemon.getNewContractMessage hash:int256 query_id:long params:storage.daemon.NewContractParams = storage.daemon.NewContractMessage;
-storage.daemon.getTorrentPeers hash:int256 flags:# = storage.daemon.PeerList;
-storage.daemon.getTorrentPiecesInfo hash:int256
-    flags:# // 0 - with file ranges
-    offset:long max_pieces:long
-    = storage.daemon.TorrentPiecesInfo;
-
-storage.daemon.setFilePriorityAll hash:int256 priority:int = storage.daemon.SetPriorityStatus;
-storage.daemon.setFilePriorityByIdx hash:int256 idx:long priority:int = storage.daemon.SetPriorityStatus;
-storage.daemon.setFilePriorityByName hash:int256 name:string priority:int = storage.daemon.SetPriorityStatus;
-
-storage.daemon.removeTorrent hash:int256 remove_files:Bool = storage.daemon.Success;
-storage.daemon.loadFrom hash:int256 meta:bytes path:string flags:# = storage.daemon.Torrent;
-
-storage.daemon.getSpeedLimits flags:# = storage.daemon.SpeedLimits;
-storage.daemon.setSpeedLimits flags:# download:flags.0?double upload:flags.1?double = storage.daemon.Success;
-
-
-storage.daemon.importPrivateKey key:PrivateKey = storage.daemon.KeyHash;
-storage.daemon.initProvider account_address:string = storage.daemon.Success;
-storage.daemon.deployProvider = storage.daemon.ProviderAddress;
-storage.daemon.getProviderParams address:string = storage.daemon.provider.Params;
-storage.daemon.setProviderParams params:storage.daemon.provider.params = storage.daemon.Success;
-storage.daemon.getProviderInfo with_balances:Bool with_contracts:Bool = storage.daemon.ProviderInfo;
-storage.daemon.setProviderConfig config:storage.daemon.providerConfig = storage.daemon.Success;
-storage.daemon.withdraw contract:string = storage.daemon.Success;
-storage.daemon.sendCoins address:string amount:string message:string = storage.daemon.Success;
-storage.daemon.closeStorageContract address:string = storage.daemon.Success;
-storage.daemon.removeStorageProvider = storage.daemon.Success;
 
 ---types---
 proxyLiteserver.config port:int id:PublicKey = proxyLiteserver.Config;
@@ -1088,7 +840,6 @@ quic.answer data:bytes = quic.Response;
 engineConsoleClient.config address:string server_public_key:PublicKey client_private_key:PrivateKey = engineConsoleClient.Config;
 
 consensus.overlayId session_id:int256 nodes:(vector int256) = consensus.OverlayId;
-consensus.blockSyncOverlayId session_id:int256 = consensus.BlockOverlayId;
 consensus.dbId session_id:int256 is_validator:Bool validator_key:int256 adnl_id:int256 = consensus.DbId;
 consensus.dataToSign session_id:int256 data:bytes = consensus.DataToSign;
 
@@ -1152,10 +903,13 @@ consensus.stats.id workchain:int shard:long cc_seqno:int idx:int total_validator
 consensus.stats.collateStarted target_slot:int = consensus.stats.Event;
 consensus.stats.collateFinished target_slot:int id:consensus.candidateId = consensus.stats.Event;
 consensus.stats.collatedEmpty id:consensus.candidateId = consensus.stats.Event;
-consensus.stats.candidateReceived id:consensus.candidateId parent:consensus.CandidateParent block:consensus.stats.CandidateBlock is_collator:Bool = consensus.stats.Event;
+consensus.stats.receivedDelegation start_slot:int = consensus.stats.Event;
+consensus.stats.sentDelegation start_slot:int collator_node_id:int256 = consensus.stats.Event;
+consensus.stats.concludedDelegation start_slot:int collator_node_id:int256 success:Bool = consensus.stats.Event;
+consensus.stats.candidateReceived id:consensus.candidateId parent:consensus.CandidateParent block:consensus.stats.CandidateBlock is_collator:Bool collator_node_id:int256 = consensus.stats.Event;
 consensus.stats.validationStarted id:consensus.candidateId = consensus.stats.Event;
 consensus.stats.validationFinished id:consensus.candidateId = consensus.stats.Event;
-consensus.stats.blockAccepted id:consensus.candidateId = consensus.stats.Event;
+consensus.stats.blockAccepted id:consensus.candidateId block_id:tonNode.blockIdExt collator_node_id:int256 = consensus.stats.Event;
 consensus.stats.timestampedEvent ts:double event:consensus.stats.Event = consensus.stats.TimestampedEvent;
 consensus.stats.events id:int256 events:(vector consensus.stats.timestampedEvent) = consensus.stats.Events;
 
@@ -1181,6 +935,8 @@ consensus.simplex.noncriticalParams
     no_empty_blocks_on_error_timeout_ms:flags.14?int
     certificate_gossip_neighbors:flags.15?int
     standstill_min_egress_bytes_per_s:flags.16?int
+    collator_max_future_window:flags.17?int
+    collator_max_sync_delay_ms:flags.18?int
     = consensus.NoncriticalParams;
 
 consensus.noncriticalParamsOverride
@@ -1203,3 +959,7 @@ consensus.pleaseCollate window_start_slot:int signature:bytes = tonNode.Success;
 
 engine.validator.setConsensusNoncriticalParamsOverrides overrides:consensus.noncriticalParamsOverrideList = engine.validator.Success;
 engine.validator.getConsensusNoncriticalParamsOverrides = consensus.NoncriticalParamsOverrideList;
+
+---types---
+registryState.node adnl_id:int256 roles:int = registryState.Node;
+registryState.state nodes:(vector registryState.node) = registryState.State;

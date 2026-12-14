@@ -22,6 +22,7 @@
 #include "interfaces/validator-manager.h"
 #include "td/actor/coro_utils.h"
 
+#include "candidate-roots.h"
 #include "validator.h"
 
 namespace ton {
@@ -30,13 +31,16 @@ namespace validator {
 
 struct CollateParams {
   ShardIdFull shard;
-  BlockIdExt min_masterchain_block_id;
+  BlockIdExt min_masterchain_block_id = {};
   std::vector<BlockIdExt> prev;
   bool is_hardfork = false;
+  bool is_fake = false;
   Ed25519_PublicKey creator{td::Bits256::zero()};
   td::Ref<block::ValidatorSet> validator_set = {};
   td::Ref<CollatorOptions> collator_opts = {};
   adnl::AdnlNodeIdShort collator_node_id = adnl::AdnlNodeIdShort::zero();
+  // First slot of the producer's leader window: no head start over the previous producer's handoff.
+  bool first_in_window = false;
   int attempt_idx = 0;
   td::optional<double> utime = {};
   td::Timestamp hard_timeout = td::Timestamp::in(10.0);
@@ -47,22 +51,33 @@ struct CollateParams {
   // If not empty, should be the same size as prev
   std::vector<Ref<BlockData>> prev_block_data = {};
   std::vector<Ref<vm::Cell>> prev_block_state_roots = {};
+
+  // Optional deterministic block seed for replay/benchmark tooling. Normal
+  // production callers leave it empty and retain the collator's random seed.
+  td::optional<td::Bits256> rand_seed = {};
+
+  // External messages from this set will be dropped
+  // Collator adds new processed messages and returns the new set
+  td::PersistentTreap<td::Bits256, td::Unit> processed_external_messages = {};
 };
 
 struct ValidateParams {
   ShardIdFull shard;
-  BlockIdExt min_masterchain_block_id;
+  BlockIdExt min_masterchain_block_id = {};
   std::vector<BlockIdExt> prev;
   td::Ref<block::ValidatorSet> validator_set = {};
   PublicKeyHash local_validator_id = PublicKeyHash::zero();
 
   bool is_fake = false;
-
+  bool require_full_collated_data = false;
   bool parallel_validation = false;
 
   // Optional - if empty, states are taken from manager
   // If not empty, should be the same size as prev
   std::vector<Ref<vm::Cell>> prev_block_state_roots = {};
+
+  // Optional roots retained from candidate deserialization
+  CandidateRootsRef candidate_roots = {};
 };
 
 td::actor::ActorOwn<Db> create_db_actor(td::actor::ActorId<ValidatorManager> manager, std::string db_root_,
@@ -70,7 +85,7 @@ td::actor::ActorOwn<Db> create_db_actor(td::actor::ActorId<ValidatorManager> man
 td::actor::ActorOwn<LiteServerCache> create_liteserver_cache_actor(td::actor::ActorId<ValidatorManager> manager,
                                                                    std::string db_root);
 
-td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, td::BufferSlice data);
+td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, td::BufferSlice data, td::Ref<vm::Cell> root = {});
 td::Result<td::Ref<BlockData>> create_block(ReceivedBlock data);
 td::Result<td::Ref<Proof>> create_proof(BlockIdExt masterchain_block_id, td::BufferSlice proof);
 td::Result<td::Ref<ProofLink>> create_proof_link(BlockIdExt block_id, td::BufferSlice proof);
@@ -85,7 +100,6 @@ td::Result<std::vector<td::Ref<ShardTopBlockDescription>>> create_new_shard_bloc
 
 void run_accept_block_query(BlockIdExt id, td::Ref<BlockData> data, std::vector<BlockIdExt> prev,
                             td::Ref<block::ValidatorSet> validator_set, td::Ref<block::BlockSignatureSet> signatures,
-                            int block_broadcast_mode, int finality_broadcast_mode, bool send_shard_block_desc,
                             bool apply, td::actor::ActorId<ValidatorManager> manager, td::Promise<td::Unit> promise);
 void run_fake_accept_block_query(BlockIdExt id, td::Ref<BlockData> data, std::vector<BlockIdExt> prev,
                                  td::Ref<block::ValidatorSet> validator_set,
@@ -114,7 +128,7 @@ void run_check_proof_link_query(BlockIdExt id, td::Ref<ProofLink> proof, td::act
 void run_validate_query(BlockCandidate candidate, ValidateParams params, td::actor::ActorId<ValidatorManager> manager,
                         td::Timestamp timeout, td::Promise<ValidateCandidateResult> promise);
 void run_collate_query(CollateParams params, td::actor::ActorId<ValidatorManager> manager,
-                       td::CancellationToken cancellation_token, td::Promise<BlockCandidate> promise);
+                       td::CancellationToken cancellation_token, td::Promise<GeneratedCandidate> promise);
 void run_liteserver_query(td::BufferSlice data, td::actor::ActorId<ValidatorManager> manager,
                           td::actor::ActorId<LiteServerCache> cache, td::Promise<td::BufferSlice> promise);
 void run_fetch_account_state(

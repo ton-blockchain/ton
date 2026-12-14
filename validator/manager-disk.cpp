@@ -64,29 +64,6 @@ void ValidatorManagerImpl::got_next_masterchain_block(ReceivedBlock block, td::P
   UNREACHABLE();
 }
 
-void ValidatorManagerImpl::validate_block_broadcast_signatures(BlockBroadcast broadcast,
-                                                               td::Promise<td::Unit> promise) {
-  UNREACHABLE();
-}
-
-void ValidatorManagerImpl::wait_state_by_prev_blocks(BlockIdExt block_id, std::vector<BlockIdExt> prev_blocks,
-                                                     td::Promise<td::Ref<ShardState>> promise) {
-  if (prev_blocks.empty() || prev_blocks.size() > 2) {
-    promise.set_error(td::Status::Error("invalid prev blocks count for state request"));
-    return;
-  }
-
-  if (prev_blocks.size() == 1) {
-    LOG(DEBUG) << "Requesting state for single prev block " << prev_blocks[0] << " for " << block_id;
-    wait_block_state_short(prev_blocks[0], 0, td::Timestamp::in(10.0), false, std::move(promise));
-    return;
-  }
-
-  LOG(DEBUG) << "Requesting merged state for prev blocks " << prev_blocks[0] << " and " << prev_blocks[1] << " for "
-             << block_id;
-  wait_block_state_merge(prev_blocks[0], prev_blocks[1], 0, td::Timestamp::in(10.0), std::move(promise));
-}
-
 void ValidatorManagerImpl::sync_complete(td::Promise<td::Unit> promise) {
   started_ = true;
 
@@ -129,9 +106,9 @@ void ValidatorManagerImpl::sync_complete(td::Promise<td::Unit> promise) {
   //LOG(DEBUG) << "after get_validator_set: addr=" << (const void*)val_set.get();
 
   auto P = td::PromiseCreator::lambda(
-      [SelfId = actor_id(this), last = last_masterchain_block_id_, val_set, prev](td::Result<BlockCandidate> R) {
+      [SelfId = actor_id(this), last = last_masterchain_block_id_, val_set, prev](td::Result<GeneratedCandidate> R) {
         if (R.is_ok()) {
-          auto v = R.move_as_ok();
+          auto v = std::move(R.ok_ref().candidate);
           LOG(ERROR) << "created block " << v.id;
           td::actor::send_closure(SelfId, &ValidatorManagerImpl::validate_fake, std::move(v), std::move(prev), last,
                                   val_set);
@@ -150,6 +127,7 @@ void ValidatorManagerImpl::sync_complete(td::Promise<td::Unit> promise) {
   run_collate_query(CollateParams{.shard = shard_id,
                                   .min_masterchain_block_id = last_masterchain_block_id_,
                                   .prev = prev,
+                                  .is_fake = true,
                                   .creator = created_by,
                                   .validator_set = val_set},
                     actor_id(this), {}, std::move(P));
@@ -370,6 +348,17 @@ void ValidatorManagerImpl::wait_block_state_short(BlockIdExt block_id, td::uint3
   get_block_handle(block_id, true, std::move(P));
 }
 
+void ValidatorManagerImpl::wait_neighbor_msg_queue_proofs(
+    ShardIdFull dst_shard, std::vector<BlockIdExt> blocks, td::Timestamp timeout,
+    td::Promise<std::map<BlockIdExt, td::Ref<OutMsgQueueProof>>> promise) {
+  if (out_msg_queue_importer_.empty()) {
+    out_msg_queue_importer_ = td::actor::create_actor<OutMsgQueueImporter>("outmsgqueueimporter", actor_id(this), opts_,
+                                                                           last_masterchain_state_);
+  }
+  td::actor::send_closure(out_msg_queue_importer_, &OutMsgQueueImporter::get_neighbor_msg_queue_proofs, dst_shard,
+                          std::move(blocks), timeout, std::move(promise));
+}
+
 void ValidatorManagerImpl::wait_block_data(BlockHandle handle, td::uint32 priority, td::Timestamp timeout,
                                            td::Promise<td::Ref<BlockData>> promise) {
   auto it = wait_block_data_.find(handle->id());
@@ -562,10 +551,6 @@ void ValidatorManagerImpl::get_shard_blocks_for_collator(
     // LOG(DEBUG) << "postponed get_shard_blocks query because pending_new_shard_block_descr_=" << pending_new_shard_block_descr_;
     waiting_new_shard_block_descr_.push_back(std::move(promise));
   }
-}
-
-void ValidatorManagerImpl::complete_external_messages(std::vector<ExtMessage::Hash> to_delay,
-                                                      std::vector<ExtMessage::Hash> to_delete) {
 }
 
 void ValidatorManagerImpl::cleanup_applied_external_messages(BlockHandle handle, td::Ref<BlockData> block) {
@@ -937,31 +922,50 @@ void ValidatorManagerImpl::send_get_persistent_state_request(BlockIdExt id, Bloc
   UNREACHABLE();
 }
 
-void ValidatorManagerImpl::send_top_shard_block_description(td::Ref<ShardTopBlockDescription> desc) {
-  callback_->send_shard_block_info(desc->block_id(), desc->catchain_seqno(), desc->serialize());
-}
-
 void ValidatorManagerImpl::start_up() {
   db_ = create_db_actor(actor_id(this), db_root_, opts_);
 
   auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<ValidatorManagerInitResult> R) {
     R.ensure();
-    td::actor::send_closure(SelfId, &ValidatorManagerImpl::started, R.move_as_ok());
+    td::actor::ask(SelfId, &ValidatorManagerImpl::started, R.move_as_ok())
+        .detach_ensure("ValidatorManagerImpl::started");
   });
 
   validator_manager_init(opts_, actor_id(this), db_.get(), std::move(P));
 }
 
-void ValidatorManagerImpl::started(ValidatorManagerInitResult R) {
-  LOG(DEBUG) << "started()";
+td::actor::Task<> ValidatorManagerImpl::started(ValidatorManagerInitResult R) {
   last_masterchain_block_handle_ = std::move(R.handle);
   last_masterchain_block_id_ = last_masterchain_block_handle_->id();
   last_masterchain_seqno_ = last_masterchain_block_id_.id.seqno;
   last_masterchain_state_ = std::move(R.state);
+  LOG(INFO) << "started, last mc block seqno is " << last_masterchain_seqno_;
 
-  //new_masterchain_block();
+  auto S = co_await start_up_advance_mc().wrap();
+  if (S.is_error()) {
+    VLOG(validator, ERROR) << "Initial advancing of masterchain: " << S.move_as_error();
+  }
 
   callback_->initial_read_complete(last_masterchain_block_handle_);
+  co_return {};
+}
+
+td::actor::Task<> ValidatorManagerImpl::start_up_advance_mc() {
+  while (last_masterchain_block_handle_->inited_next()) {
+    auto next_handle = co_await td::actor::ask(actor_id(this), &ValidatorManager::get_block_handle,
+                                               last_masterchain_block_handle_->one_next(true), true);
+    if (!next_handle->is_applied()) {
+      break;
+    }
+    auto data = co_await td::actor::ask(actor_id(this), &ValidatorManager::get_block_data, next_handle);
+    auto block = CO_TRY(create_block(next_handle->id(), std::move(data)));
+    auto [task, promise] = td::actor::StartedTask<>::make_bridge();
+    run_apply_block_query(next_handle->id(), block, next_handle->id(), actor_id(this), td::Timestamp::in(10.0),
+                          std::move(promise));
+    co_await std::move(task);
+    LOG(INFO) << "Initial advancing mc to seqno " << next_handle->id().seqno();
+  }
+  co_return {};
 }
 
 void ValidatorManagerImpl::update_shards() {

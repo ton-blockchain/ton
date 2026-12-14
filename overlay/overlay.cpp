@@ -37,8 +37,6 @@ namespace ton {
 
 namespace overlay {
 
-const OverlayMemberCertificate OverlayNode::empty_certificate_{};
-
 static std::string overlay_actor_name(const OverlayIdFull &overlay_id, const OverlayOptions &opts) {
   if (opts.name_.empty()) {
     return PSTRING() << "overlay." << overlay_id.compute_short_id().bits256_value().to_hex().substr(0, 4);
@@ -55,53 +53,51 @@ static constexpr td::uint64 plumtree_payload_mtu() {
   return static_cast<td::uint64>(Overlays::max_fec_broadcast_size()) + 4096;
 }
 
-td::actor::ActorOwn<Overlay> Overlay::create_public(td::actor::ActorId<keyring::Keyring> keyring,
-                                                    td::actor::ActorId<adnl::Adnl> adnl,
-                                                    td::actor::ActorId<OverlayManager> manager,
-                                                    td::actor::ActorId<dht::Dht> dht_node,
-                                                    adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
-                                                    std::unique_ptr<Overlays::Callback> callback,
-                                                    OverlayPrivacyRules rules, td::string scope, OverlayOptions opts) {
+td::actor::ActorOwn<Overlay> Overlay::create_public(
+    td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
+    td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+    td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+    std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules, td::string scope, OverlayOptions opts) {
   std::string actor_name = overlay_actor_name(overlay_id, opts);
-  return td::actor::create_actor<OverlayImpl>(
-      std::move(actor_name), keyring, adnl, manager, dht_node, local_id, std::move(overlay_id), OverlayType::Public,
-      std::vector<adnl::AdnlNodeIdShort>(), std::vector<PublicKeyHash>(), OverlayMemberCertificate{},
-      std::move(callback), std::move(rules), std::move(scope), std::move(opts));
+  return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, quic, manager, dht_node, local_id,
+                                              std::move(overlay_id), OverlayType::Public,
+                                              std::vector<adnl::AdnlNodeIdShort>(), std::move(callback),
+                                              std::move(rules), std::move(scope), std::move(opts));
 }
 
 td::actor::ActorOwn<Overlay> Overlay::create_private(
     td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
-    td::actor::ActorId<OverlayManager> manager, td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id,
-    OverlayIdFull overlay_id, std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Overlays::Callback> callback,
-    OverlayPrivacyRules rules, std::string scope, OverlayOptions opts) {
+    td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+    td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+    std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
+    std::string scope, OverlayOptions opts) {
   std::string actor_name = overlay_actor_name(overlay_id, opts);
-  return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, manager, dht_node, local_id,
+  return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, quic, manager, dht_node, local_id,
                                               std::move(overlay_id), OverlayType::FixedMemberList, std::move(nodes),
-                                              std::vector<PublicKeyHash>(), OverlayMemberCertificate{},
                                               std::move(callback), std::move(rules), std::move(scope), std::move(opts));
 }
 
 td::actor::ActorOwn<Overlay> Overlay::create_semiprivate(
     td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
-    td::actor::ActorId<OverlayManager> manager, td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id,
-    OverlayIdFull overlay_id, std::vector<adnl::AdnlNodeIdShort> nodes, std::vector<PublicKeyHash> root_public_keys,
-    OverlayMemberCertificate cert, std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
+    td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+    td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+    std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
     std::string scope, OverlayOptions opts) {
   std::string actor_name = overlay_actor_name(overlay_id, opts);
-  return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, manager, dht_node, local_id,
-                                              std::move(overlay_id), OverlayType::CertificatedMembers, std::move(nodes),
-                                              std::move(root_public_keys), std::move(cert), std::move(callback),
-                                              std::move(rules), std::move(scope), std::move(opts));
+  return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, quic, manager, dht_node, local_id,
+                                              std::move(overlay_id), OverlayType::Semiprivate, std::move(nodes),
+                                              std::move(callback), std::move(rules), std::move(scope), std::move(opts));
 }
 
 OverlayImpl::OverlayImpl(td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
-                         td::actor::ActorId<OverlayManager> manager, td::actor::ActorId<dht::Dht> dht_node,
-                         adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id, OverlayType overlay_type,
-                         std::vector<adnl::AdnlNodeIdShort> nodes, std::vector<PublicKeyHash> root_public_keys,
-                         OverlayMemberCertificate cert, std::unique_ptr<Overlays::Callback> callback,
-                         OverlayPrivacyRules rules, td::string scope, OverlayOptions opts)
+                         td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+                         td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id,
+                         OverlayIdFull overlay_id, OverlayType overlay_type, std::vector<adnl::AdnlNodeIdShort> nodes,
+                         std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules, td::string scope,
+                         OverlayOptions opts)
     : keyring_(keyring)
     , adnl_(adnl)
+    , quic_(quic)
     , manager_(manager)
     , dht_node_(dht_node)
     , local_id_(local_id)
@@ -109,45 +105,21 @@ OverlayImpl::OverlayImpl(td::actor::ActorId<keyring::Keyring> keyring, td::actor
     , callback_(std::move(callback))
     , broadcasts_plumtree_(opts.plumtree_fec_options_, is_original_plumtree_sender(local_id, nodes, opts))
     , overlay_type_(overlay_type)
-    , rules_(std::move(rules))
     , scope_(scope)
     , announce_self_(opts.announce_self_)
     , opts_(std::move(opts)) {
   overlay_id_ = id_full_.compute_short_id();
-  frequent_dht_lookup_ = opts_.frequent_dht_lookup_;
   peer_list_.local_member_flags_ = opts_.local_overlay_member_flags_;
   opts_.broadcast_speed_multiplier_ = std::max(opts_.broadcast_speed_multiplier_, 1e-9);
 
   VLOG(overlay, INFO) << this << ": creating";
 
-  auto nodes_size = static_cast<td::uint32>(nodes.size());
-  OverlayImpl::update_root_member_list(std::move(nodes), std::move(root_public_keys), std::move(cert));
-  update_neighbours(nodes_size);
+  OverlayImpl::update_root_member_list(std::move(nodes), std::move(rules));
 
-  if (overlay_type_ == OverlayType::Public &&
-      (!opts_.twostep_broadcast_sender_.empty() || opts_.send_twostep_broadcast_)) {
+  if (overlay_type_ == OverlayType::Public && opts_.send_twostep_broadcast_) {
     VLOG(overlay, WARNING) << "Cannot enable twostep broadcasts in public overlay";
-    opts_.twostep_broadcast_sender_ = {};
     opts_.send_twostep_broadcast_ = false;
   }
-  if (!opts_.enable_plumtree_broadcast_) {
-    opts_.plumtree_broadcast_sender_ = {};
-  }
-  if (opts_.enable_plumtree_broadcast_ && opts_.plumtree_broadcast_sender_.empty()) {
-    VLOG(overlay, WARNING) << "Plumtree broadcast sender is not set";
-    opts_.enable_plumtree_broadcast_ = false;
-  }
-  if (opts_.send_twostep_broadcast_ && opts_.twostep_broadcast_sender_.empty()) {
-    VLOG(overlay, WARNING) << "Twostep broadcast sender is not set";
-    opts_.send_twostep_broadcast_ = false;
-  }
-  if (!opts_.twostep_broadcast_sender_.empty()) {
-    broadcasts_twostep_.init_sender(opts_.twostep_broadcast_sender_);
-  }
-  if (!opts_.plumtree_broadcast_sender_.empty()) {
-    broadcasts_plumtree_.init_sender(opts_.plumtree_broadcast_sender_);
-  }
-
   receive_peers_rate_limiter_ = td::RateLimiterWindow{10.0, 10 * opts_.nodes_to_send_ * 2 * 10};
   unauthorized_broadcasts_limiter_.broadcast_rate_limiter_ = td::RateLimiterWindow{opts_.unauth_broadcast_rate_limit_};
   unauthorized_broadcasts_limiter_.broadcast_size_rate_limiter_ =
@@ -210,9 +182,8 @@ void OverlayImpl::process_query(adnl::AdnlNodeIdShort src, ton_api::overlay_repa
 }
 */
 
-void OverlayImpl::receive_query(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
-                                td::BufferSlice data, td::Promise<td::BufferSlice> promise) {
-  if (!check_src_peer(src, extra ? extra->certificate_.get() : nullptr)) {
+void OverlayImpl::receive_query(adnl::AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::BufferSlice> promise) {
+  if (!check_src_peer(src)) {
     VLOG(overlay, WARNING) << this << ": received query in private overlay from unknown source " << src;
     promise.set_error(td::Status::Error(ErrorCode::protoviolation, "overlay is not public"));
     return;
@@ -235,9 +206,6 @@ void OverlayImpl::receive_query(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api
 
 td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_from,
                                                  tl_object_ptr<ton_api::overlay_broadcast> bcast) {
-  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceiveBroadcasts) {
-    co_return {};
-  }
   if (!opts_.allow_old_broadcasts_) {
     co_return td::Status::Error("overlay.broadcast not allowed");
   }
@@ -247,9 +215,6 @@ td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_f
 
 td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_from,
                                                  tl_object_ptr<ton_api::overlay_broadcastFec> b) {
-  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceiveBroadcasts) {
-    co_return {};
-  }
   if (!opts_.allow_old_broadcasts_) {
     co_return td::Status::Error("overlay.broadcastFec not allowed");
   }
@@ -259,9 +224,6 @@ td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_f
 
 td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_from,
                                                  tl_object_ptr<ton_api::overlay_broadcastFecShort> b) {
-  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceiveBroadcasts) {
-    co_return {};
-  }
   if (!opts_.allow_old_broadcasts_) {
     co_return td::Status::Error("overlay.broadcastFecShort not allowed");
   }
@@ -294,7 +256,7 @@ td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_f
 
 td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_from,
                                                  tl_object_ptr<ton_api::overlay_broadcastTwostepSimple> bcast) {
-  if (opts_.twostep_broadcast_sender_.empty()) {
+  if (!opts_.send_twostep_broadcast_) {
     co_return td::Status::Error("twostep broadcasts are not enabled");
   }
   co_await broadcasts_twostep_.process_broadcast(this, message_from, std::move(bcast));
@@ -303,7 +265,7 @@ td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_f
 
 td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_from,
                                                  tl_object_ptr<ton_api::overlay_broadcastTwostepFec> bcast) {
-  if (opts_.twostep_broadcast_sender_.empty()) {
+  if (!opts_.send_twostep_broadcast_) {
     co_return td::Status::Error("twostep broadcasts are not enabled");
   }
   co_await broadcasts_twostep_.process_broadcast(this, message_from, std::move(bcast));
@@ -315,7 +277,7 @@ td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_f
   if (!opts_.enable_plumtree_broadcast_) {
     co_return td::Status::Error("Plumtree broadcasts are not enabled");
   }
-  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceiveBroadcasts) {
+  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceivePlumtreeBroadcasts) {
     co_return td::Unit{};
   }
   co_await broadcasts_plumtree_.process_fec_payload(this, message_from, std::move(bcast));
@@ -327,7 +289,7 @@ td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_f
   if (!opts_.enable_plumtree_broadcast_) {
     co_return td::Status::Error("Plumtree broadcasts are not enabled");
   }
-  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceiveBroadcasts) {
+  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceivePlumtreeBroadcasts) {
     co_return td::Unit{};
   }
   co_await broadcasts_plumtree_.process_simple_payload(this, message_from, std::move(bcast));
@@ -339,7 +301,7 @@ td::actor::Task<> OverlayImpl::process_broadcast(adnl::AdnlNodeIdShort message_f
   if (!opts_.enable_plumtree_broadcast_) {
     co_return td::Status::Error("Plumtree broadcasts are not enabled");
   }
-  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceiveBroadcasts) {
+  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceivePlumtreeBroadcasts) {
     co_return td::Unit{};
   }
   co_await broadcasts_plumtree_.process_ihave(this, message_from, std::move(msg));
@@ -378,9 +340,8 @@ void OverlayImpl::get_plumtree_stats_records(
   promise.set_value(broadcasts_plumtree_.collect_stats_records());
 }
 
-void OverlayImpl::receive_message(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
-                                  td::BufferSlice data) {
-  if (!check_src_peer(src, extra ? extra->certificate_.get() : nullptr)) {
+void OverlayImpl::receive_message(adnl::AdnlNodeIdShort src, td::BufferSlice data) {
+  if (!check_src_peer(src)) {
     VLOG(overlay, WARNING) << this << ": received message in private overlay from unknown source " << src;
     return;
   }
@@ -407,7 +368,9 @@ void OverlayImpl::receive_message(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_a
 
 void OverlayImpl::alarm() {
   bcast_gc();
-  broadcasts_plumtree_.alarm(this);
+  if (opts_.enable_plumtree_broadcast_) {
+    broadcasts_plumtree_.alarm(this);
+  }
 
   if (update_throughput_at_.is_in_past()) {
     double t_elapsed = td::Time::now() - last_throughput_update_.at();
@@ -435,7 +398,7 @@ void OverlayImpl::alarm() {
         }
       });
 
-      td::actor::send_closure(adnl_, &adnl::AdnlSenderInterface::get_conn_ip_str, local_id_, key, std::move(P));
+      td::actor::send_closure(quic_, &adnl::AdnlSenderInterface::get_conn_ip_str, local_id_, key, std::move(P));
     });
     total_traffic = total_traffic_ctr;
     total_traffic.normalize(t_elapsed);
@@ -449,7 +412,7 @@ void OverlayImpl::alarm() {
   }
 
   if (overlay_type_ != OverlayType::FixedMemberList) {
-    if (has_valid_membership_certificate()) {
+    if (is_local_member()) {
       auto send_random_peers_query = [&](const adnl::AdnlNodeIdShort &peer) {
         if (overlay_type_ == OverlayType::Public) {
           send_random_peers(peer, {});
@@ -457,20 +420,18 @@ void OverlayImpl::alarm() {
           send_random_peers_v2(peer, {});
         }
       };
-      auto neighbour_id = adnl::AdnlNodeIdShort::zero();
-      if (auto neighbour = get_random_neighbour_peer()) {
-        neighbour_id = neighbour->get_id();
-        send_random_peers_query(neighbour_id);
-      }
-      if (auto peer = get_random_peer()) {
+      auto peers = get_random_alive_peers(1);
+      if (auto *peer = get_random_peer()) {
         auto peer_id = peer->get_id();
-        if (peer_id != neighbour_id) {
-          send_random_peers_query(peer_id);
+        if (peer_id != local_id_ && std::find(peers.begin(), peers.end(), peer_id) == peers.end()) {
+          peers.push_back(peer_id);
         }
       }
+      for (const auto &peer_id : peers) {
+        send_random_peers_query(peer_id);
+      }
     } else {
-      VLOG(overlay, WARNING) << "member certificate ist invalid, valid_until="
-                             << peer_list_.local_cert_is_valid_until_.at_unix();
+      VLOG(overlay, WARNING) << "local node is not an overlay member";
     }
     if (next_dht_query_ && next_dht_query_.is_in_past() && overlay_type_ == OverlayType::Public) {
       next_dht_query_ = td::Timestamp::never();
@@ -498,19 +459,9 @@ void OverlayImpl::alarm() {
       update_db_at_ = td::Timestamp::in(60.0);
     }
 
-    if (update_neighbours_at_.is_in_past()) {
-      update_neighbours(2);
-      update_neighbours_at_ = td::Timestamp::in(td::Random::fast(30.0, 120.0));
-    } else {
-      update_neighbours(0);
-    }
     process_pending_peers();
     alarm_timestamp() = td::Timestamp::in(1.0);
   } else {
-    if (update_neighbours_at_.is_in_past()) {
-      update_neighbours(0);
-      update_neighbours_at_ = td::Timestamp::in(60.0 + td::Random::fast(0, 100) * 0.6);
-    }
     if (opts_.private_ping_peers_) {
       if (private_ping_peers_at_.is_in_past()) {
         ping_random_peers();
@@ -518,10 +469,11 @@ void OverlayImpl::alarm() {
       }
       alarm_timestamp().relax(private_ping_peers_at_);
     }
-    alarm_timestamp().relax(update_neighbours_at_);
     alarm_timestamp().relax(update_throughput_at_);
   }
-  alarm_timestamp().relax(broadcasts_plumtree_.next_alarm_at());
+  if (opts_.enable_plumtree_broadcast_) {
+    alarm_timestamp().relax(broadcasts_plumtree_.next_alarm_at());
+  }
 }
 
 void OverlayImpl::start_up() {
@@ -533,24 +485,17 @@ void OverlayImpl::start_up() {
   }
   alarm_timestamp() = td::Timestamp::in(1);
 
-  if (!opts_.twostep_broadcast_sender_.empty()) {
-    td::actor::send_closure(opts_.twostep_broadcast_sender_, &adnl::AdnlSenderEx::add_id, local_id_);
-  }
-  if (opts_.enable_plumtree_broadcast_ && !opts_.plumtree_broadcast_sender_.empty()) {
-    td::actor::send_closure(opts_.plumtree_broadcast_sender_, &adnl::AdnlSenderEx::add_id, local_id_);
-  }
+  td::actor::send_closure(quic_, &adnl::AdnlSenderEx::add_id, local_id_);
   update_peers_mtu();
 }
 
 void OverlayImpl::tear_down() {
   // Whatever hasn't been scraped yet would otherwise be lost with this overlay (fire-and-forget).
-  td::actor::send_closure(manager_, &Overlays::absorb_broadcasts, drain_metrics(), td::Promise<td::Unit>());
+  td::actor::send_closure(manager_, &Overlays::absorb_metrics, drain_metrics(), td::Promise<td::Unit>());
 }
 
 void OverlayImpl::update_peers_mtu() {
-  auto sender =
-      !opts_.twostep_broadcast_sender_.empty() ? opts_.twostep_broadcast_sender_ : opts_.plumtree_broadcast_sender_;
-  if (!sender.empty()) {
+  if (opts_.send_twostep_broadcast_ || opts_.enable_plumtree_broadcast_) {
     td::uint64 mtu = rules_.max_broadcast_size() + 1024;
     std::vector<adnl::AdnlNodeIdShort> peers;
     iterate_all_peers([&](const adnl::AdnlNodeIdShort &peer_id, const OverlayPeer &peer) {
@@ -558,16 +503,17 @@ void OverlayImpl::update_peers_mtu() {
         peers.push_back(peer_id);
       }
     });
-    peers_mtu_guard_ = adnl::PeersMtuGuard{sender, local_id_, std::move(peers), mtu, true};
+    // Permanent members (over validator overlays, essentially the validator set) are trusted.
+    peers_mtu_guard_ = adnl::PeersMtuGuard{quic_, local_id_, std::move(peers), mtu, /* trusted = */ true};
   }
 }
 
 void OverlayImpl::set_plumtree_eager_mtu_peers(std::vector<adnl::AdnlNodeIdShort> peers) {
-  if (!opts_.enable_plumtree_broadcast_ || opts_.plumtree_broadcast_sender_.empty()) {
+  if (!opts_.enable_plumtree_broadcast_) {
     plumtree_eager_mtu_guard_ = {};
     return;
   }
-  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceiveBroadcasts) {
+  if (peer_list_.local_member_flags_ & OverlayMemberFlags::DoNotReceivePlumtreeBroadcasts) {
     plumtree_eager_mtu_guard_ = {};
     return;
   }
@@ -576,36 +522,10 @@ void OverlayImpl::set_plumtree_eager_mtu_peers(std::vector<adnl::AdnlNodeIdShort
       peers.end());
   std::sort(peers.begin(), peers.end());
   peers.erase(std::unique(peers.begin(), peers.end()), peers.end());
+  // Eager membership is remote-influenceable (any member is promoted by sending a payload
+  // part), so it grants only the large per-stream mtu, never trust.
   plumtree_eager_mtu_guard_ =
-      adnl::PeersMtuGuard{opts_.plumtree_broadcast_sender_, local_id_, std::move(peers), plumtree_payload_mtu()};
-}
-
-void OverlayImpl::set_test_plumtree_neighbours(std::vector<adnl::AdnlNodeIdShort> neighbours) {
-  for (const auto &peer_id : peer_list_.plumtree_neighbours_) {
-    if (auto *peer = peer_list_.peers_.get(peer_id)) {
-      peer->set_plumtree_neighbour(false);
-    }
-  }
-  peer_list_.plumtree_neighbours_.clear();
-
-  std::set<adnl::AdnlNodeIdShort> used;
-  for (const auto &peer_id : neighbours) {
-    if (peer_id == local_id_ || !used.insert(peer_id).second) {
-      continue;
-    }
-    auto *peer = peer_list_.peers_.get(peer_id);
-    if (!peer) {
-      VLOG(overlay, WARNING) << this << ": test Plumtree neighbour " << peer_id << " is not in peer list";
-      continue;
-    }
-    peer_list_.plumtree_neighbours_.push_back(peer_id);
-    peer->set_plumtree_neighbour(true);
-  }
-
-  // Keep the simulator's pinned topology stable. The Plumtree broadcast object
-  // already has its own copied options, so reads still request the configured
-  // neighbour count while overlay maintenance no longer rotates this list.
-  opts_.plumtree_fec_options_.active_neighbours_ = 0;
+      adnl::PeersMtuGuard{quic_, local_id_, std::move(peers), plumtree_payload_mtu(), /* trusted = */ false};
 }
 
 void OverlayImpl::receive_dht_nodes(dht::DhtValue v) {
@@ -695,9 +615,8 @@ void OverlayImpl::bcast_gc() {
 }
 
 void OverlayImpl::send_broadcast(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data) {
-  if (!has_valid_membership_certificate()) {
-    VLOG(overlay, WARNING) << "member certificate is invalid, valid_until="
-                           << peer_list_.local_cert_is_valid_until_.at_unix();
+  if (!is_local_member()) {
+    VLOG(overlay, WARNING) << "local node is not an overlay member";
     return;
   }
   if (!has_valid_broadcast_certificate(send_as, data.size(), /* is_fec = */ false,
@@ -711,9 +630,8 @@ void OverlayImpl::send_broadcast(PublicKeyHash send_as, td::uint32 flags, td::Bu
 
 void OverlayImpl::send_broadcast_fec(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data,
                                      td::BufferSlice extra) {
-  if (!has_valid_membership_certificate()) {
-    VLOG(overlay, WARNING) << "member certificate is invalid, valid_until="
-                           << peer_list_.local_cert_is_valid_until_.at_unix();
+  if (!is_local_member()) {
+    VLOG(overlay, WARNING) << "local node is not an overlay member";
     return;
   }
   bool twostep = opts_.send_twostep_broadcast_ && !(flags & Overlays::BroadcastFlagNoTwostep());
@@ -735,16 +653,11 @@ void OverlayImpl::send_broadcast_fec(PublicKeyHash send_as, td::uint32 flags, td
 }
 
 bool OverlayImpl::can_send_broadcast_plumtree(PublicKeyHash send_as, size_t data_size, td::uint32 flags) {
-  if (!has_valid_membership_certificate()) {
-    VLOG(overlay, WARNING) << "member certificate is invalid, valid_until="
-                           << peer_list_.local_cert_is_valid_until_.at_unix();
+  if (!is_local_member()) {
+    VLOG(overlay, WARNING) << "local node is not an overlay member";
     return false;
   }
   if (!opts_.enable_plumtree_broadcast_) {
-    return false;
-  }
-  if (opts_.plumtree_broadcast_sender_.empty()) {
-    VLOG(overlay, WARNING) << "Plumtree broadcast sender is not set";
     return false;
   }
   if (data_size > Overlays::max_fec_broadcast_size()) {
@@ -857,9 +770,7 @@ td::actor::Task<OverlayNode> OverlayImpl::get_self_node_coro() {
     auto future = self_node_future_;
     auto node = co_await future->get();
     auto now = static_cast<td::int32>(td::Clocks::system());
-    if ((node.version() >= now - 5 && node.flags() == peer_list_.local_member_flags_ &&
-         *node.certificate() == peer_list_.cert_) ||
-        iter > 0) {
+    if ((node.version() >= now - 5 && node.flags() == peer_list_.local_member_flags_) || iter > 0) {
       co_return node;
     }
     if (self_node_future_ == future) {
@@ -876,7 +787,6 @@ td::actor::Task<OverlayNode> OverlayImpl::get_self_node_inner() {
                                                   local_id_.pubkey_hash(), std::move(to_sign));
   s.update_signature(std::move(signature));
   s.update_adnl_id(adnl::AdnlNodeIdFull{std::move(key)});
-  s.update_certificate(peer_list_.cert_);
   VLOG(overlay, DEBUG) << "get_self_node_inner: signed";
   co_return s;
 }
@@ -930,12 +840,17 @@ void OverlayImpl::receive_plumtree_repair_response(adnl::AdnlNodeIdShort from, t
 }
 
 void OverlayImpl::deliver_broadcast(PublicKeyHash source, td::BufferSlice data, td::BufferSlice extra) {
-  delivered_.account(data.as_slice());
+  pending_metrics_.broadcasts.account(data.as_slice());
   callback_->receive_broadcast_with_extra(source, overlay_id_, std::move(data), std::move(extra));
 }
 
 void OverlayImpl::collect_metrics(td::Promise<td::Unit> done) {
-  td::actor::send_closure(manager_, &Overlays::absorb_broadcasts, drain_metrics(), std::move(done));
+  auto metrics = drain_metrics();
+  if (metrics.public_chain) {
+    metrics.public_overlay.peers = peer_list_.peers_.size();
+    metrics.public_overlay.eager_peers = broadcasts_plumtree_.eager_peer_stats();
+  }
+  td::actor::send_closure(manager_, &Overlays::absorb_metrics, std::move(metrics), std::move(done));
 }
 
 void OverlayImpl::register_delivered_broadcast(const BroadcastHash &hash) {
@@ -1034,7 +949,7 @@ void OverlayImpl::get_stats(td::Promise<tl_object_ptr<ton_api::engine_validator_
     node_obj->bdcst_errors_ = peer.broadcast_errors;
     node_obj->fec_bdcst_errors_ = peer.fec_broadcast_errors;
 
-    node_obj->is_neighbour_ = peer.is_neighbour();
+    node_obj->is_neighbour_ = false;
     node_obj->is_alive_ = peer.is_alive();
     node_obj->node_flags_ = peer.get_node()->flags();
 
@@ -1046,11 +961,6 @@ void OverlayImpl::get_stats(td::Promise<tl_object_ptr<ton_api::engine_validator_
 
   res->total_traffic_ = total_traffic.tl();
   res->total_traffic_responses_ = total_traffic_responses.tl();
-  res->stats_.push_back(
-      create_tl_object<ton_api::engine_validator_oneStat>("neighbours_cnt", PSTRING() << neighbours_cnt()));
-  res->stats_.push_back(create_tl_object<ton_api::engine_validator_oneStat>("plumtree_neighbours_cnt",
-                                                                            PSTRING() << plumtree_neighbours_cnt()));
-
   double now = td::Clocks::system();
   for (const PublicKeyHash &key : rules_.get_authorized_keys()) {
     res->broadcasts_.push_back(authorized_key_limiters_[key].broadcasts_.tl(key, now));
@@ -1097,7 +1007,7 @@ td::Status OverlayImpl::check_signature_from_peer(PublicKey key, td::Slice messa
 
 void OverlayImpl::cleanup_authorized_key_limiters() {
   for (auto it = authorized_key_limiters_.begin(); it != authorized_key_limiters_.end();) {
-    if (rules_.is_authorized_key(it->first) || peer_list_.root_public_keys_.contains(it->first)) {
+    if (rules_.is_authorized_key(it->first)) {
       ++it;
     } else {
       it = authorized_key_limiters_.erase(it);

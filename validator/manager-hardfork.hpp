@@ -101,12 +101,6 @@ class ValidatorManagerImpl : public ValidatorManager {
   void got_next_masterchain_block(ReceivedBlock block, td::Promise<BlockHandle> promise) override {
     UNREACHABLE();
   }
-  void wait_state_by_prev_blocks(BlockIdExt block_id, std::vector<BlockIdExt> prev_blocks,
-                                 td::Promise<td::Ref<ShardState>> promise) override;
-  void validate_block_broadcast_signatures(BlockBroadcast broadcast, td::Promise<td::Unit> promise) override {
-    UNREACHABLE();
-  }
-
   //void create_validate_block(BlockId block, td::BufferSlice data, td::Promise<Block> promise) = 0;
   void sync_complete(td::Promise<td::Unit> promise) override;
   void wait_liteserver_ready(td::Promise<td::Unit> promise) override {
@@ -256,9 +250,6 @@ class ValidatorManagerImpl : public ValidatorManager {
   void get_external_messages(ShardIdFull shard, std::unique_ptr<ExtMsgCallback> callback) override;
   void get_shard_blocks_for_collator(BlockIdExt masterchain_block_id,
                                      td::Promise<std::vector<td::Ref<ShardTopBlockDescription>>> promise) override;
-  void complete_external_messages(std::vector<ExtMessage::Hash> to_delay,
-                                  std::vector<ExtMessage::Hash> to_delete) override {
-  }
   void cleanup_applied_external_messages(BlockHandle handle, td::Ref<BlockData> block) override {
   }
 
@@ -328,11 +319,6 @@ class ValidatorManagerImpl : public ValidatorManager {
   void send_get_next_key_blocks_request(BlockIdExt block_id, td::uint32 priority,
                                         td::Promise<std::vector<BlockIdExt>> promise) override {
     UNREACHABLE();
-  }
-  void send_top_shard_block_description(td::Ref<ShardTopBlockDescription> desc) override {
-    UNREACHABLE();
-  }
-  void send_block_broadcast(BlockBroadcast broadcast, int mode) override {
   }
   void send_block_finality_broadcast(BlockFinalityBroadcast finality, int mode) override {
   }

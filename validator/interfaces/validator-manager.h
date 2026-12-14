@@ -24,6 +24,7 @@
 #include "block/signature-set.h"
 #include "crypto/vm/db/DynamicBagOfCellsDb.h"
 #include "impl/out-msg-queue-proof.hpp"
+#include "metrics/consensus-metrics.h"
 #include "td/actor/BackpressureQueue.h"
 #include "td/utils/logging.h"
 #include "validator/validator.h"
@@ -86,6 +87,7 @@ struct CollationStats {
     td::uint32 filtered;
     td::uint32 accepted;
     td::uint32 skipped_backpressure;
+    td::uint32 skipped_duplicate;
   };
 
   ShardIdFull shard{workchainInvalid, 0};
@@ -97,6 +99,8 @@ struct CollationStats {
   double collated_at = -1.0;
   td::uint32 actual_bytes = 0, actual_collated_data_bytes = 0;
   int attempt = 0;
+  // First slot of the producer's leader window; false for collations that cannot know their slot.
+  bool first_in_window = false;
   PublicKeyHash self = PublicKeyHash::zero();
   bool is_validator = false;
   td::uint32 estimated_bytes = 0, gas = 0, lt_delta = 0, estimated_collated_data_bytes = 0;
@@ -118,9 +122,11 @@ struct CollationStats {
   td::uint32 ext_msgs_accepted = 0;
   td::uint32 ext_msgs_rejected = 0;
   td::uint32 ext_msgs_skipped_backpressure = 0;
+  td::uint32 ext_msgs_skipped_duplicate = 0;
 
   ExternalMessages external_messages() const {
-    return {ext_msgs_total, ext_msgs_filtered, ext_msgs_accepted, ext_msgs_skipped_backpressure};
+    return {ext_msgs_total, ext_msgs_filtered, ext_msgs_accepted, ext_msgs_skipped_backpressure,
+            ext_msgs_skipped_duplicate};
   }
 
   td::uint64 old_out_msg_queue_size = 0;
@@ -234,6 +240,7 @@ struct ValidationStats {
   std::string time_stats;
   double actual_time = 0.0;
   bool parallel_accounts_validation = false;
+  double wait_validate_global_balance_time = 0.0;
 
   struct WorkTimeStats {
     td::RealCpuTimer::Time total;
@@ -284,9 +291,9 @@ struct ValidationStats {
   tl_object_ptr<ton_api::validatorStats_validatedBlock> tl() const {
     return create_tl_object<ton_api::validatorStats_validatedBlock>(
         create_tl_block_id(block_id), collated_data_hash, validated_at, self.bits256_value(), valid, comment,
-        actual_bytes, actual_collated_data_bytes, total_time, actual_time, work_time.total.real, work_time.total.cpu,
+        actual_bytes, actual_collated_data_bytes, total_time, work_time.total.real, actual_time, work_time.total.cpu,
         time_stats, work_time.to_str(false), work_time.to_str(true), storage_stat_cache.tl(),
-        parallel_accounts_validation);
+        parallel_accounts_validation, wait_validate_global_balance_time);
   }
 };
 
@@ -348,9 +355,6 @@ class ValidatorManager : public ValidatorManagerInterface {
   virtual void wait_block_signatures_short(BlockIdExt id, td::Timestamp timeout,
                                            td::Promise<td::Ref<block::BlockSignatureSet>> promise) = 0;
 
-  virtual void cache_block_candidate(BlockCandidate candidate, td::Promise<td::Unit> promise) {
-    promise.set_value(td::Unit{});
-  }
   virtual void send_block_candidate_broadcast(BlockIdExt id, CatchainSeqno cc_seqno, td::uint32 validator_set_hash,
                                               td::BufferSlice data, int mode) = 0;
 
@@ -364,8 +368,8 @@ class ValidatorManager : public ValidatorManagerInterface {
   virtual void get_external_messages(ShardIdFull shard, std::unique_ptr<ExtMsgCallback> callback) = 0;
   virtual void get_shard_blocks_for_collator(BlockIdExt masterchain_block_id,
                                              td::Promise<std::vector<td::Ref<ShardTopBlockDescription>>> promise) = 0;
-  virtual void complete_external_messages(std::vector<ExtMessage::Hash> to_delay,
-                                          std::vector<ExtMessage::Hash> to_delete) = 0;
+  virtual void complete_external_messages(std::vector<ExtMessage::Hash> to_delete) {
+  }
   virtual void cleanup_applied_external_messages(BlockHandle handle, td::Ref<BlockData> block) = 0;
 
   //virtual void set_first_block(ZeroStateIdExt state, BlockIdExt block, td::Promise<td::Unit> promise) = 0;
@@ -389,8 +393,6 @@ class ValidatorManager : public ValidatorManagerInterface {
                                                  td::Promise<td::BufferSlice> promise) = 0;
   virtual void send_get_next_key_blocks_request(BlockIdExt block_id, td::uint32 priority,
                                                 td::Promise<std::vector<BlockIdExt>> promise) = 0;
-  virtual void send_top_shard_block_description(td::Ref<ShardTopBlockDescription> desc) = 0;
-  virtual void send_block_broadcast(BlockBroadcast broadcast, int mode) = 0;
   virtual void send_block_finality_broadcast(BlockFinalityBroadcast finality, int mode) = 0;
   virtual void send_get_out_msg_queue_proof_request(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
                                                     block::ImportedMsgQueueLimits limits,
@@ -405,6 +407,9 @@ class ValidatorManager : public ValidatorManagerInterface {
 
   virtual void update_shard_client_state(BlockIdExt masterchain_block_id, td::Promise<td::Unit> promise) = 0;
   virtual void get_shard_client_state(bool from_db, td::Promise<BlockIdExt> promise) = 0;
+  virtual void get_sync_delay(td::Promise<double> promise) {
+    promise.set_error(td::Status::Error("not supported"));
+  }
 
   virtual void update_async_serializer_state(AsyncSerializerState state, td::Promise<td::Unit> promise) = 0;
   virtual void get_async_serializer_state(td::Promise<AsyncSerializerState> promise) = 0;
@@ -448,9 +453,9 @@ class ValidatorManager : public ValidatorManagerInterface {
 
   virtual void log_collate_query_stats(CollationStats stats) {
   }
-  virtual void log_collation_external_stats(ShardIdFull shard, CollationStats::ExternalMessages stats) {
-  }
   virtual void log_validate_query_stats(ValidationStats stats) {
+  }
+  virtual void add_consensus_metrics(metrics::ConsensusMetrics metrics) {
   }
 
   virtual void add_persistent_state_description(td::Ref<PersistentStateDescription> desc) = 0;
@@ -467,6 +472,15 @@ class ValidatorManager : public ValidatorManagerInterface {
   }
 
   virtual void iterate_temp_block_handles(std::function<void(const BlockHandleInterface&)> f) {
+  }
+
+  virtual td::actor::Task<td::RefInt256> validate_global_balance(Ref<MasterchainState> mc_state,
+                                                                 Ref<vm::Cell> block_root,
+                                                                 td::CancellationToken cancellation_token) {
+    co_return td::Status::Error("not implemented");
+  }
+  virtual td::actor::Task<td::RefInt256> get_global_balance(BlockIdExt mc_block_id, td::Timestamp timeout) {
+    co_return td::Status::Error("not implemented");
   }
 
   static bool is_persistent_state(UnixTime ts, UnixTime prev_ts) {

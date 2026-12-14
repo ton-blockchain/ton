@@ -390,8 +390,8 @@ int main(int argc, char **argv) {
     network_manager = td::actor::create_actor<ton::adnl::TestLoopbackNetworkManager>("plumtree sim net");
     adnl = ton::adnl::Adnl::create(db_root, keyring.get());
     plumtree_sender = td::actor::create_actor<SimulatedSender>("plumtree sim sender", network);
-    overlay_manager =
-        ton::overlay::Overlays::create(db_root, keyring.get(), adnl.get(), td::actor::ActorId<ton::dht::Dht>{});
+    overlay_manager = ton::overlay::Overlays::create(db_root, keyring.get(), adnl.get(), plumtree_sender.get(),
+                                                     td::actor::ActorId<ton::dht::Dht>{});
     network->overlay_manager = td::actor::actor_dynamic_cast<ton::overlay::OverlayManager>(overlay_manager.get());
     td::actor::send_closure(adnl, &ton::adnl::Adnl::register_network_manager, network_manager.get());
   });
@@ -414,13 +414,15 @@ int main(int argc, char **argv) {
   for (auto node_index : validators) {
     validator_roots.push_back(node_index);
   }
-  auto expected_delivery = reachable_nodes(out_neighbours, validator_roots);
+  auto expected_delivery = reachable_nodes(known_peers, validator_roots);
+  auto unreachable = graph.nodes.size() - count_true(expected_delivery);
+  for (auto node_index : validators) {
+    expected_delivery[node_index] = false;
+  }
   auto expected_delivered = count_true(expected_delivery);
 
   ton::overlay::OverlayOptions opts;
   opts.enable_plumtree_broadcast_ = true;
-  opts.plumtree_broadcast_sender_ = plumtree_sender.get();
-  opts.max_neighbours_ = 5;
 
   scheduler.run_in_context([&] {
     auto addr = ton::adnl::TestLoopbackNetworkManager::generate_dummy_addr_list();
@@ -464,15 +466,11 @@ int main(int argc, char **argv) {
       for (auto peer_index : known_peers[i]) {
         peer_ids.push_back(nodes[peer_index].adnl_id);
       }
-      std::vector<ton::adnl::AdnlNodeIdShort> plumtree_peer_ids;
-      for (auto peer_index : out_neighbours[i]) {
-        plumtree_peer_ids.push_back(nodes[peer_index].adnl_id);
-      }
+      auto node_opts = opts;
+      node_opts.is_original_sender_ = graph.nodes[i].is_validator;
       td::actor::send_closure(overlay_manager, &ton::overlay::Overlays::create_private_overlay_ex, nodes[i].adnl_id,
                               ton::overlay::OverlayIdFull(overlay_id_full.clone()), std::move(peer_ids),
-                              std::make_unique<DeliveryCallback>(delivery, i), rules, "", opts);
-      td::actor::send_closure(network->overlay_manager, &ton::overlay::OverlayManager::set_test_plumtree_neighbours,
-                              nodes[i].adnl_id, overlay_id_short, std::move(plumtree_peer_ids));
+                              std::make_unique<DeliveryCallback>(delivery, i), rules, "", std::move(node_opts));
     }
   });
   pump_scheduler(scheduler, 128);
@@ -482,7 +480,7 @@ int main(int argc, char **argv) {
   std::cout << "Plumtree graph simulation: mode=" << broadcast_mode_name(settings.broadcast_mode)
             << ", all-validators-send, nodes=" << graph.nodes.size() << ", validators=" << validators.size()
             << ", senders=" << validators.size() << ", tree_slots=" << opts.plumtree_fec_options_.tree_slots_
-            << ", expected=" << expected_delivered << ", unreachable=" << (graph.nodes.size() - expected_delivered);
+            << ", expected=" << expected_delivered << ", unreachable=" << unreachable;
   std::cout << ", broadcasts=" << settings.broadcast_count
             << ", payload=" << format_bytes(static_cast<double>(settings.payload_bytes)) << "\n";
   print_table_header();
@@ -572,6 +570,9 @@ int main(int argc, char **argv) {
     all_expected_delivered = all_expected_delivered && expected_remaining == 0;
     auto delivery_ms = delivery->delivery_times();
     auto delivered_flags = delivery->delivered_flags();
+    for (auto node_index : validators) {
+      CHECK(!delivered_flags[node_index]);
+    }
     auto delivered_hashes = delivery->delivered_hashes();
     auto delivered_sources = delivery->delivered_source_hashes();
     auto sent_bytes = network->sent_bytes_count() - sent_bytes_before;

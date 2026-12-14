@@ -72,8 +72,10 @@ struct CandidateReceived {
 struct ValidationRequest {
   using ReturnType = ValidateCandidateResult;
 
-  ChainStateRef state;
   CandidateRef candidate;
+  std::vector<BlockIdExt> prev_block_ids;
+  std::vector<Ref<vm::Cell>> prev_state_roots;  // optional - not required in basechain with full collated data
+  bool is_prev_normal_tip;
 
   std::string contents_to_string() const;
   static std::string response_to_string(const ReturnType&);
@@ -234,16 +236,20 @@ class Bus : public td::actor::Bus {
   bool is_collator = false;
   std::set<adnl::AdnlNodeIdShort> all_collators;
   td::actor::ActorId<CollatorScoreboard> collator_scoreboard;
+  td::Timestamp expected_start_time;
 
   NewConsensusConfig config;
 
   td::Ref<CollatorSchedule> collator_schedule;
 
   td::actor::ActorId<overlay::Overlays> overlays;
-  td::actor::ActorId<adnl::AdnlSenderEx> adnl_sender;
   std::unique_ptr<Db> db;
 
   td::Promise<td::Unit> stop_promise;
+
+  bool is_masterchain() const {
+    return shard.is_masterchain();
+  }
 };
 
 using BusHandle = td::actor::BusHandle<Bus>;
@@ -253,10 +259,6 @@ struct BlockAccepter {
 };
 
 struct BlockProducer {
-  static void register_in(td::actor::Runtime&);
-};
-
-struct BlockSyncOverlay {
   static void register_in(td::actor::Runtime&);
 };
 

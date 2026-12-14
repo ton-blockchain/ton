@@ -43,10 +43,10 @@ using AdnlConnectionIdShort = AdnlAddressImpl::Hash;
 class AdnlPeerPairImpl : public AdnlPeerPair {
  public:
   static constexpr td::uint32 packet_header_max_size() {
-    return 272;
+    return 276;
   }
   static constexpr td::uint32 channel_packet_header_max_size() {
-    return 128;
+    return 132;
   }
   static constexpr td::uint32 addr_list_max_size() {
     return 128;
@@ -80,13 +80,13 @@ class AdnlPeerPairImpl : public AdnlPeerPair {
 
   void alarm_query(AdnlQueryId id) override;
 
-  void get_peer_node(td::Promise<AdnlNode> promise) override;
+  void get_peer_node(bool cached_only, td::Promise<AdnlNode> promise) override;
 
   void update_dht_node(td::actor::ActorId<dht::Dht> dht_node) override {
     dht_node_ = dht_node;
   }
 
-  void update_addr_list(AdnlAddressList addr_list) override;
+  void update_addr_list(AdnlAddressList addr_list, bool ignore_reinit_date = false) override;
   void update_peer_id(AdnlNodeIdFull id) override;
 
   void get_conn_ip_str(td::Promise<td::string> promise) override;
@@ -94,6 +94,7 @@ class AdnlPeerPairImpl : public AdnlPeerPair {
   void collect_metrics(td::Promise<td::Unit> done) override;
 
   void got_data_from_db(td::Result<AdnlDbItem> R);
+  void get_static_node();
   void got_data_from_static_nodes(td::Result<AdnlNode> R);
   void got_data_from_dht(td::Result<AdnlNode> R);
 
@@ -140,7 +141,9 @@ class AdnlPeerPairImpl : public AdnlPeerPair {
   }
 
   void add_received_packet(td::uint64 seqno) {
-    CHECK(!received_packet(seqno));
+    if (received_packet(seqno)) {
+      return;
+    }
     if (seqno <= in_seqno_) {
       recv_seqno_mask_ |= (1ull << (in_seqno_ - seqno));
     } else {

@@ -149,6 +149,9 @@ _ fixed_prefix_length:(Maybe (## 5)) special:(Maybe TickTock)
 _ fixed_prefix_length:(Maybe (## 5)) special:(Maybe TickTock)
   code:(Maybe ^Cell) data:(Maybe ^Cell)
   library:(HashmapE 256 SimpleLib) = StateInitWithLibs;
+_ fixed_prefix_length:(Maybe (## 5)) special:(Maybe TickTock)
+  code:(Maybe ^Cell) data:(Maybe ^Cell)
+  library:BoolFalse = StateInitNullLibs;
 
 simple_lib$_ public:Bool root:^Cell = SimpleLib;
 
@@ -163,6 +166,17 @@ message$_ {X:Type} info:CommonMsgInfoRelaxed
 _ init:(Maybe (Either StateInit ^StateInit)) = EitherStateInit;
 
 _ (Message Any) = MessageAny;
+
+// MessageRelaxedLite is used for validating tlb structure without expensive validation of EC dict and libs in StateInit
+int_msg_info$0 ihr_disabled:Bool bounce:Bool bounced:Bool
+  src:MsgAddress dest:MsgAddressInt
+  value_grams:Grams value_other:(Maybe ^Cell) extra_flags:(VarUInteger 16) fwd_fee:Grams
+  created_lt:uint64 created_at:uint32 = CommonMsgInfoRelaxedLite;
+ext_out_msg_info$11 src:MsgAddress dest:MsgAddressExt
+  created_lt:uint64 created_at:uint32 = CommonMsgInfoRelaxedLite;
+message$_ {X: Type} info:CommonMsgInfoRelaxedLite
+  init:(Maybe (Either StateInit ^StateInit))
+  body:(Either X ^X) = MessageRelaxedLite X;
 
 
 _ value:CurrencyCollection created_lt:uint64 created_at:uint32 = NewBounceOriginalInfo;
@@ -250,9 +264,13 @@ ihr_pending$_ import_lt:uint64 = IhrPendingSince;
 _ (HashmapE 320 IhrPendingSince) = IhrPendingInfo;
 
 // key - created_lt
-_ messages:(HashmapE 64 EnqueuedMsg) count:uint48 = AccountDispatchQueue;
-// key - sender address, aug - min created_lt
-_ (HashmapAugE 256 AccountDispatchQueue uint64) = DispatchQueue;
+account_dispatch_queue_old$1 messages:^(Hashmap 64 EnqueuedMsg) count:uint48 = AccountDispatchQueue;
+account_dispatch_queue$000 messages:^(Hashmap 64 EnqueuedMsg) count:uint48 total_balance:CurrencyCollection = AccountDispatchQueue;
+
+dispatch_queue_aug_old$0 min_created_lt:uint63 = DispatchQueueAugData;
+dispatch_queue_aug$10 min_created_lt:uint64 total_balance:CurrencyCollection = DispatchQueueAugData;
+// key - sender address
+_ (HashmapAugE 256 AccountDispatchQueue DispatchQueueAugData) = DispatchQueue;
 
 out_msg_queue_extra#0 dispatch_queue:DispatchQueue out_queue_size:(Maybe uint48) = OutMsgQueueExtra;
 
@@ -801,11 +819,8 @@ _ NewConsensusConfigAll = ConfigParam 30;
 
 _ fundamental_smc_addr:(HashmapE 256 True) = ConfigParam 31;
 _ prev_validators:ValidatorSet = ConfigParam 32;
-_ prev_temp_validators:ValidatorSet = ConfigParam 33;
 _ cur_validators:ValidatorSet = ConfigParam 34;
-_ cur_temp_validators:ValidatorSet = ConfigParam 35;
 _ next_validators:ValidatorSet = ConfigParam 36;
-_ next_temp_validators:ValidatorSet = ConfigParam 37;
 
 validator_temp_key#3 adnl_addr:bits256 temp_public_key:SigPubKey seqno:# valid_until:uint32 = ValidatorTempKey;
 signed_temp_key#4 key:^ValidatorTempKey signature:CryptoSignature = ValidatorSignedTempKey;
@@ -832,7 +847,8 @@ size_limits_config_v3#03 max_msg_bits:uint32 max_msg_cells:uint32 max_library_ce
   max_acc_public_libraries:uint32 defer_out_queue_size_limit:uint32 max_msg_extra_currencies:uint32
   max_acc_fixed_prefix_length:uint8 acc_state_cells_for_storage_dict:uint32
   max_transaction_library_loads:(Maybe uint32)
-  max_total_msg_bits:uint32 max_total_msg_cells:uint32 = SizeLimitsConfig;
+  max_total_msg_bits:uint32 max_total_msg_cells:uint32
+  out_msg_queue_size_hard_limit:uint32 out_msg_queue_size_soft_limit:uint32 = SizeLimitsConfig;
 _ SizeLimitsConfig = ConfigParam 43;
 
 // key is [ wc:int32 addr:uint256 ]
@@ -888,6 +904,9 @@ top_block_descr#d5 proof_for:BlockIdExt signatures:(Maybe ^BlockSignatures)
 top_block_descr_set#4ac789f3 collection:(HashmapE 96 ^TopBlockDescr) = TopBlockDescrSet;
 account_storage_dict_proof#37c1e3fc proof:^Cell = AccountStorageDictProof;
 consensus_extra_data#638eb292 flags:# gen_utime_ms:uint64 = ConsensusExtraData;
+collated_data_root_state#4b2f36ec hash:bits256 = CollatedDataRootState;
+collated_data_root_storage_dict#796eaeb6 hash:bits256 = CollatedDataRootStorageDict;
+collated_data_separator#fa8b2b92 = CollatedDataSeparator;
 
 //
 //  VALIDATOR MISBEHAVIOR COMPLAINTS
@@ -975,48 +994,55 @@ cap_name#ff name:Text = SmcCapability;
 dns_storage_address#7473 bag_id:bits256 = DNSRecord;
 
 //
-// PAYMENT CHANNELS
+// VALIDATOR REGISTRY (old types)
 //
-
-chan_config$_  init_timeout:uint32 close_timeout:uint32 a_key:bits256 b_key:bits256
-  a_addr:^MsgAddressInt b_addr:^MsgAddressInt channel_id:uint64 min_A_extra:Grams = ChanConfig;
-
-chan_state_init$000  signed_A:Bool signed_B:Bool min_A:Grams min_B:Grams expire_at:uint32 A:Grams B:Grams = ChanState;
-chan_state_close$001 signed_A:Bool signed_B:Bool promise_A:Grams promise_B:Grams expire_at:uint32 A:Grams B:Grams = ChanState;
-chan_state_payout$010 A:Grams B:Grams = ChanState;
-
-chan_promise$_ channel_id:uint64 promise_A:Grams promise_B:Grams = ChanPromise;
-chan_signed_promise#_ sig:(Maybe ^bits512) promise:ChanPromise = ChanSignedPromise;
-
-chan_msg_init#27317822 inc_A:Grams inc_B:Grams min_A:Grams min_B:Grams channel_id:uint64 = ChanMsg;
-chan_msg_close#f28ae183 extra_A:Grams extra_B:Grams promise:ChanSignedPromise  = ChanMsg;
-chan_msg_timeout#43278a28 = ChanMsg;
-chan_msg_payout#37fe7810 = ChanMsg;
-
-chan_signed_msg$_ sig_A:(Maybe ^bits512) sig_B:(Maybe ^bits512) msg:ChanMsg = ChanSignedMsg;
-
-chan_op_cmd#912838d1 msg:ChanSignedMsg = ChanOp;
-
-
-chan_data$_ config:^ChanConfig state:^ChanState = ChanData;
-
-//
-// VALIDATOR REGISTRY
-//
-val_registry_config#3601163e contract_address:bits256 max_collators_per_validator:uint32 new_code_hash:(Maybe uint256) = ValRegistryConfig;
+val_registry_config_old#3601163e contract_address:bits256 max_collators_per_validator:uint32 new_code_hash:(Maybe bits256) = ValRegistryConfig;
 
 _ x:(## 1) = BitsPow2 0;
 _ {n:#} l:(BitsPow2 n) r:(BitsPow2 n) = BitsPow2 (n + 1);
 val_registry_shard_set$_ n:(#<= 8) mask:(BitsPow2 n) = ValRegistryShardSet;
 
-val_registry_storage#9bc722a8 registry:(HashmapE 256 ValRegistryValidator) last_cleanup_key_block_seqno:uint32 = ValRegistryStorage;
+val_registry_storage_old#9bc722a8 registry:(HashmapE 256 ValRegistryValidator) last_cleanup_key_block_seqno:uint32 = ValRegistryStorageOld;
 val_registry_validator#57766eec allow_update_at:uint32 entry:(Maybe ^ValRegistryEntry) = ValRegistryValidator;
 val_registry_entry#eae0b274 collators:(HashmapE 256 ValRegistryCollator) monitoring_shards:ValRegistryShardSet = ValRegistryEntry;
 val_registry_collator#10364494 monitoring_shards:ValRegistryShardSet = ValRegistryCollator;
 
-val_registry_message_request#cdb9d286 signature:(512 * Bit) request:ValRegistryRequest = ValRegistryMessageRequest;
+val_registry_message_request#cdb9d286 signature:(512 * Bit) request:ValRegistryRequestOld = ValRegistryMessageRequest;
 val_registry_request_update#fbd82b02 last_key_block_seqno:uint32 val_set:uint8 val_idx:uint16 valid_until:uint32
-    new_entry:(Maybe ^ValRegistryEntry) = ValRegistryRequest;
+    new_entry:(Maybe ^ValRegistryEntry) = ValRegistryRequestOld;
 
 val_registry_message_cleanup#32b85a9b = ValRegistryMessageCleanup;
+
+//
+// VALIDATOR REGISTRY
+//
+val_registry_config#3601163f contract_address:bits256 new_code_hash:(Maybe bits256)
+    roles:(HashmapE 5 ValRegistryRoleConfig) voting_timeout:uint32 voting_price:Grams
+    node_update_period:(## 32) { node_update_period >= 2 } = ValRegistryConfig;
+
+val_registry_role_config#e19f2d29
+    threshold_add:(## 16) { threshold_add >= 1 } { threshold_add <= 10000 }
+    threshold_remove:(## 16) { threshold_remove >= 1 } { threshold_remove <= 10000 }
+    max_nodes:uint32 = ValRegistryRoleConfig;
+
+val_registry_storage#9bc722a9
+    nodes:(HashmapE 256 ValRegistryNode)
+    votings:(HashmapE 320 ValRegistryVoting)  // Key: adnl_id, roles_add, roles_remove
+    votings_gc:(HashmapE 352 Unit)  // Key: ends_at, adnl_id, roles_add, roles_remove
+    extra:^ValRegistryStorageExtra
+    last_validator_set_update_seqno:uint32
+    = ValRegistryStorage;
+val_registry_storage_extra#c0c74297 nodes_count_by_role:(HashmapE 5 uint32)
+    current_validator_sets:^Cell = ValRegistryStorageExtra;
+val_registry_node#ac83c7be roles:uint32 is_validator:uint32 allow_update_adnl_node_at:uint32 adnl_node:(Maybe ^Cell) = ValRegistryNode;
+val_registry_voting#fb84df63 ends_at:uint32 created_lt:uint64 voted_weight:uint64 required_weight:uint64 is_reverse:Bool
+    votes:^Cell validator_set:^ValidatorSet = ValRegistryVoting;
+
+val_registry_message_new_voting#3b02088d adnl_id:bits256 roles_add:uint32 roles_remove:uint32 = ValRegistryMessageNewVoting;
 val_registry_message_update_code#34bdaa6c new_code:^Cell = ValRegistryMessageUpdateCode;
+val_registry_message_gc_votings#6065837c nonce:uint64 = ValRegistryMessageGcVotings;
+val_registry_message_update_validator_set#5cf70d63 nonce:uint64 = ValRegistryMessageUpdateValidatorSet;
+val_registry_message_signed_request#17bbf84f signature:bits512 request:^ValRegistryRequest = ValRegistryMessageSignedRequest;
+val_registry_request_vote#fcfffd3b adnl_id:bits256 roles_add:uint32 roles_remove:uint32 validator_idx:uint16
+    created_lt:uint64 valid_until:uint32 = ValRegistryRequest;
+val_registry_request_update_adnl_node#dbcf8cf8 adnl_id_full:bits256 valid_until:uint32 new_adnl_node:(Maybe ^Cell) = ValRegistryRequest;

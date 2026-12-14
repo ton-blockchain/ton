@@ -160,6 +160,7 @@ class QueryRunner {
  public:
   virtual ~QueryRunner() = default;
   virtual std::string name() const = 0;
+  virtual std::vector<std::string> aliases() const = 0;
   virtual std::string help() const = 0;
   virtual td::Status run(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer) const = 0;
 };
@@ -169,6 +170,9 @@ class QueryRunnerImpl : public QueryRunner {
  public:
   std::string name() const override {
     return T::get_name();
+  }
+  std::vector<std::string> aliases() const override {
+    return T::get_aliases();
   }
   std::string help() const override {
     return T::get_help();
@@ -203,6 +207,10 @@ class Query : public td::actor::Actor {
   }
   virtual std::string name() const = 0;
   void handle_error(td::Status error);
+
+  static std::vector<std::string> get_aliases() {
+    return {};
+  }
 
   static std::string time_to_human(int unixtime) {
     char time_buffer[80];
@@ -1715,104 +1723,6 @@ class ShowCollatorsListQuery : public Query {
   }
 };
 
-class SignOverlayMemberCertificateQuery : public Query {
- public:
-  SignOverlayMemberCertificateQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
-      : Query(console, std::move(tokenizer)) {
-  }
-  td::Status run() override;
-  td::Status send() override;
-  td::Status receive(td::BufferSlice data) override;
-  static std::string get_name() {
-    return "sign-overlay-member-certificate";
-  }
-  static std::string get_help() {
-    return "sign-overlay-member-certificate <key_hash> <adnl_id> <slot> <expire_at> <filename>\tsign overlay member "
-           "certificate for <adnl_id> (hex) with <key_hash> (hex) in slot <slot>, valid until <expire_at>, "
-           "save to <filename>";
-  }
-  std::string name() const override {
-    return get_name();
-  }
-
- private:
-  td::Bits256 key_hash_;
-  td::Bits256 adnl_id_;
-  int slot_;
-  ton::UnixTime expire_at_;
-  std::string file_name_;
-};
-
-class ImportFastSyncMemberCertificateQuery : public Query {
- public:
-  ImportFastSyncMemberCertificateQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
-      : Query(console, std::move(tokenizer)) {
-  }
-  td::Status run() override;
-  td::Status send() override;
-  td::Status receive(td::BufferSlice data) override;
-  static std::string get_name() {
-    return "import-fast-sync-member-certificate";
-  }
-  static std::string get_help() {
-    return "import-fast-sync-membe-rcertificate <adnl_id> <filename>\timport member certificate for fast sync overlay "
-           "for <adnl_id> (hex) from <filename>";
-  }
-  std::string name() const override {
-    return get_name();
-  }
-
- private:
-  td::Bits256 adnl_id_;
-  std::string file_name_;
-};
-
-class AddFastSyncOverlayClientQuery : public Query {
- public:
-  AddFastSyncOverlayClientQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
-      : Query(console, std::move(tokenizer)) {
-  }
-  td::Status run() override;
-  td::Status send() override;
-  td::Status receive(td::BufferSlice data) override;
-  static std::string get_name() {
-    return "add-fast-sync-overlay-client";
-  }
-  static std::string get_help() {
-    return "add-fast-sync-overlay-client <adnl_id> <slot>\tstarts issuing member certificates to <adnl_id> (hex) on "
-           "slot (int)";
-  }
-  std::string name() const override {
-    return get_name();
-  }
-
- private:
-  td::Bits256 adnl_id_;
-  td::int32 slot_;
-};
-
-class DelFastSyncOverlayClientQuery : public Query {
- public:
-  DelFastSyncOverlayClientQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
-      : Query(console, std::move(tokenizer)) {
-  }
-  td::Status run() override;
-  td::Status send() override;
-  td::Status receive(td::BufferSlice data) override;
-  static std::string get_name() {
-    return "del-fast-sync-overlay-client";
-  }
-  static std::string get_help() {
-    return "del-fast-sync-overlay-client <adnl_id> <slot>\tstops issuing member certificates to <adnl_id> (hex)";
-  }
-  std::string name() const override {
-    return get_name();
-  }
-
- private:
-  td::Bits256 adnl_id_;
-};
-
 class SetShardBlockVerifierConfigQuery : public Query {
  public:
   SetShardBlockVerifierConfigQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
@@ -1873,6 +1783,48 @@ class ShowShardBlockVerifierConfigQuery : public Query {
   }
 };
 
+class SetRegistryVotingConfigQuery : public Query {
+ public:
+  SetRegistryVotingConfigQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
+      : Query(console, std::move(tokenizer)) {
+  }
+  td::Status run() override;
+  td::Status send() override;
+  td::Status receive(td::BufferSlice data) override;
+  static std::string get_name() {
+    return "set-registry-voting-config";
+  }
+  static std::string get_help() {
+    return "set-registry-voting-config <filename>\tset list of nodes and rules for voting in validator registry from "
+           "file <filename>";
+  }
+  std::string name() const override {
+    return get_name();
+  }
+
+ private:
+  std::string file_name_;
+};
+
+class ShowRegistryVotingConfigQuery : public Query {
+ public:
+  ShowRegistryVotingConfigQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
+      : Query(console, std::move(tokenizer)) {
+  }
+  td::Status run() override;
+  td::Status send() override;
+  td::Status receive(td::BufferSlice data) override;
+  static std::string get_name() {
+    return "show-registry-voting-config";
+  }
+  static std::string get_help() {
+    return "show-registry-voting-config\tshow list of nodes and roles for voting in validator registry";
+  }
+  std::string name() const override {
+    return get_name();
+  }
+};
+
 class SetConsensusNoncriticalParamsOverridesQuery : public Query {
  public:
   SetConsensusNoncriticalParamsOverridesQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
@@ -1912,4 +1864,26 @@ class GetConsensusNoncriticalParamsOverridesQuery : public Query {
   std::string name() const override {
     return get_name();
   }
+};
+
+class SetExtMessagePoolOptionsJsonQuery : public Query {
+ public:
+  SetExtMessagePoolOptionsJsonQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
+      : Query(console, std::move(tokenizer)) {
+  }
+  td::Status run() override;
+  td::Status send() override;
+  td::Status receive(td::BufferSlice data) override;
+  static std::string get_name() {
+    return "set-ext-message-pool-options-json";
+  }
+  static std::string get_help() {
+    return "set-ext-message-pool-options-json <filename>\tset options for mempool from file <filename>";
+  }
+  std::string name() const override {
+    return get_name();
+  }
+
+ private:
+  std::string file_name_;
 };

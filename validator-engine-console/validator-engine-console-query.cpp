@@ -1904,93 +1904,6 @@ td::Status ShowCollatorsListQuery::receive(td::BufferSlice data) {
   return td::Status::OK();
 }
 
-td::Status SignOverlayMemberCertificateQuery::run() {
-  TRY_RESULT_ASSIGN(key_hash_, tokenizer_.get_token<td::Bits256>());
-  TRY_RESULT_ASSIGN(adnl_id_, tokenizer_.get_token<td::Bits256>());
-  TRY_RESULT_ASSIGN(slot_, tokenizer_.get_token<int>());
-  TRY_RESULT_ASSIGN(expire_at_, tokenizer_.get_token<int>());
-  TRY_RESULT_ASSIGN(file_name_, tokenizer_.get_token<std::string>());
-  TRY_STATUS(tokenizer_.check_endl());
-  return td::Status::OK();
-}
-
-td::Status SignOverlayMemberCertificateQuery::send() {
-  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_signOverlayMemberCertificate>(
-      key_hash_, adnl_id_, slot_, expire_at_);
-  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
-  return td::Status::OK();
-}
-
-td::Status SignOverlayMemberCertificateQuery::receive(td::BufferSlice data) {
-  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::overlay_MemberCertificate>(data.as_slice(), true),
-                    "received incorrect answer: ");
-  TRY_STATUS(td::write_file(file_name_, data));
-  td::TerminalIO::out() << "success\n";
-  return td::Status::OK();
-}
-
-td::Status ImportFastSyncMemberCertificateQuery::run() {
-  TRY_RESULT_ASSIGN(adnl_id_, tokenizer_.get_token<td::Bits256>());
-  TRY_RESULT_ASSIGN(file_name_, tokenizer_.get_token<std::string>());
-  TRY_STATUS(tokenizer_.check_endl());
-  return td::Status::OK();
-}
-
-td::Status ImportFastSyncMemberCertificateQuery::send() {
-  TRY_RESULT(data, td::read_file(file_name_));
-  TRY_RESULT(certificate, ton::fetch_tl_object<ton::ton_api::overlay_MemberCertificate>(data, true));
-  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_importFastSyncMemberCertificate>(
-      adnl_id_, std::move(certificate));
-  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
-  return td::Status::OK();
-}
-
-td::Status ImportFastSyncMemberCertificateQuery::receive(td::BufferSlice data) {
-  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::engine_validator_success>(data.as_slice(), true),
-                    "received incorrect answer: ");
-  td::TerminalIO::out() << "success\n";
-  return td::Status::OK();
-}
-
-td::Status AddFastSyncOverlayClientQuery::run() {
-  TRY_RESULT_ASSIGN(adnl_id_, tokenizer_.get_token<td::Bits256>());
-  TRY_RESULT_ASSIGN(slot_, tokenizer_.get_token<td::int32>());
-  TRY_STATUS(tokenizer_.check_endl());
-  return td::Status::OK();
-}
-
-td::Status AddFastSyncOverlayClientQuery::send() {
-  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_addFastSyncClient>(adnl_id_, slot_);
-  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
-  return td::Status::OK();
-}
-
-td::Status AddFastSyncOverlayClientQuery::receive(td::BufferSlice data) {
-  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::engine_validator_success>(data.as_slice(), true),
-                    "received incorrect answer: ");
-  td::TerminalIO::out() << "success\n";
-  return td::Status::OK();
-}
-
-td::Status DelFastSyncOverlayClientQuery::run() {
-  TRY_RESULT_ASSIGN(adnl_id_, tokenizer_.get_token<td::Bits256>());
-  TRY_STATUS(tokenizer_.check_endl());
-  return td::Status::OK();
-}
-
-td::Status DelFastSyncOverlayClientQuery::send() {
-  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_delFastSyncClient>(adnl_id_);
-  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
-  return td::Status::OK();
-}
-
-td::Status DelFastSyncOverlayClientQuery::receive(td::BufferSlice data) {
-  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::engine_validator_success>(data.as_slice(), true),
-                    "received incorrect answer: ");
-  td::TerminalIO::out() << "success\n";
-  return td::Status::OK();
-}
-
 td::Status SetShardBlockVerifierConfigQuery::run() {
   TRY_RESULT_ASSIGN(file_name_, tokenizer_.get_token<std::string>());
   TRY_STATUS(tokenizer_.check_endl());
@@ -2065,6 +1978,52 @@ td::Status ShowShardBlockVerifierConfigQuery::receive(td::BufferSlice data) {
   return td::Status::OK();
 }
 
+td::Status SetRegistryVotingConfigQuery::run() {
+  TRY_RESULT_ASSIGN(file_name_, tokenizer_.get_token<std::string>());
+  TRY_STATUS(tokenizer_.check_endl());
+  return td::Status::OK();
+}
+
+td::Status SetRegistryVotingConfigQuery::send() {
+  TRY_RESULT(data, td::read_file(file_name_));
+  TRY_RESULT(json, td::json_decode(data.as_slice()));
+  auto config = ton::create_tl_object<ton::ton_api::engine_validator_registryVotingConfig>();
+  TRY_STATUS(ton::ton_api::from_json(*config, json.get_object()));
+  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_setRegistryVotingConfig>(std::move(config));
+  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
+  return td::Status::OK();
+}
+
+td::Status SetRegistryVotingConfigQuery::receive(td::BufferSlice data) {
+  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::engine_validator_success>(data.as_slice(), true),
+                    "received incorrect answer: ");
+  td::TerminalIO::out() << "success\n";
+  return td::Status::OK();
+}
+
+td::Status ShowRegistryVotingConfigQuery::run() {
+  TRY_STATUS(tokenizer_.check_endl());
+  return td::Status::OK();
+}
+
+td::Status ShowRegistryVotingConfigQuery::send() {
+  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_showRegistryVotingConfig>();
+  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
+  return td::Status::OK();
+}
+
+td::Status ShowRegistryVotingConfigQuery::receive(td::BufferSlice data) {
+  TRY_RESULT_PREFIX(config,
+                    ton::fetch_tl_object<ton::ton_api::engine_validator_registryVotingConfig>(data.as_slice(), true),
+                    "received incorrect answer: ");
+  td::TerminalIO::out() << "Registry voting config:\n";
+  for (const auto &node : config->nodes_) {
+    td::TerminalIO::out() << "Node " << node->adnl_id_ << " add=" << (td::uint32)node->roles_add_
+                          << " remove=" << (td::uint32)node->roles_remove_;
+  }
+  return td::Status::OK();
+}
+
 td::Status SetConsensusNoncriticalParamsOverridesQuery::run() {
   TRY_RESULT_ASSIGN(file_name_, tokenizer_.get_token<std::string>());
   TRY_STATUS(tokenizer_.check_endl());
@@ -2105,5 +2064,32 @@ td::Status GetConsensusNoncriticalParamsOverridesQuery::receive(td::BufferSlice 
                     ton::fetch_tl_object<ton::ton_api::consensus_noncriticalParamsOverrideList>(data.as_slice(), true),
                     "received incorrect answer: ");
   td::TerminalIO::out() << td::json_encode<std::string>(td::ToJson(*result), true) << "\n";
+  return td::Status::OK();
+}
+
+td::Status SetExtMessagePoolOptionsJsonQuery::run() {
+  TRY_RESULT_ASSIGN(file_name_, tokenizer_.get_token<std::string>());
+  TRY_STATUS(tokenizer_.check_endl());
+  return td::Status::OK();
+}
+
+td::Status SetExtMessagePoolOptionsJsonQuery::send() {
+  TRY_RESULT_PREFIX(data, td::read_file(file_name_), "failed to read file: ");
+  TRY_RESULT_PREFIX(json, td::json_decode(data.as_slice()), "failed to parse json: ");
+  if (json.type() != td::JsonValueType::Object) {
+    return td::Status::Error("json is not an object");
+  }
+  auto config =
+      ton::create_tl_object<ton::ton_api::engine_validator_extMessagePoolConfig>(-1, -1, -1, -1, -1, -1.0, -1);
+  TRY_STATUS_PREFIX(ton::ton_api::from_json(*config, json.get_object()), "json does not fit TL scheme: ");
+  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_setExtMessagePoolOptions>(std::move(config));
+  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
+  return td::Status::OK();
+}
+
+td::Status SetExtMessagePoolOptionsJsonQuery::receive(td::BufferSlice data) {
+  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::engine_validator_success>(data.as_slice(), true),
+                    "received incorrect answer: ");
+  td::TerminalIO::out() << "success\n";
   return td::Status::OK();
 }

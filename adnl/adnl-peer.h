@@ -49,7 +49,7 @@ class AdnlPeerPair : public td::actor::Actor {
     vec.push_back(std::move(message));
     send_messages(std::move(vec));
   }
-  virtual void get_peer_node(td::Promise<AdnlNode> promise) = 0;
+  virtual void get_peer_node(bool cached_only, td::Promise<AdnlNode> promise) = 0;
   static constexpr td::uint32 get_mtu() {
     return Adnl::get_mtu() + 128;
   }
@@ -58,7 +58,7 @@ class AdnlPeerPair : public td::actor::Actor {
   virtual void alarm_query(AdnlQueryId query_id) = 0;
   virtual void update_dht_node(td::actor::ActorId<dht::Dht> dht_node) = 0;
   virtual void update_peer_id(AdnlNodeIdFull id) = 0;
-  virtual void update_addr_list(AdnlAddressList addr_list) = 0;
+  virtual void update_addr_list(AdnlAddressList addr_list, bool ignore_reinit_date = false) = 0;
   virtual void get_conn_ip_str(td::Promise<td::string> promise) = 0;
   virtual void get_stats(bool all, td::Promise<tl_object_ptr<ton_api::adnl_stats_peerPair>> promise) = 0;
   // Drain this peer-pair's locally-accumulated inbound app-traffic delta into the peer table's

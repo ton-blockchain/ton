@@ -70,6 +70,7 @@ class BroadcastFec : public td::ListNode {
 
   td::Status add_part(td::uint32 seqno, td::BufferSlice data, td::BufferSlice serialized_fec_part_short,
                       td::BufferSlice serialized_fec_part) {
+    TRY_STATUS(fatal_error_.clone());
     if (decoder_) {
       td::fec::Symbol s;
       s.id = seqno;
@@ -89,7 +90,10 @@ class BroadcastFec : public td::ListNode {
     }
     TRY_RESULT(D, decoder_->try_decode(true));
     if (sha256_bits256(D.data.as_slice()) != data_hash_) {
-      return td::Status::Error(ErrorCode::protoviolation, "bad hash");
+      ready_ = true;
+      decoder_ = nullptr;
+      fatal_error_ = td::Status::Error(ErrorCode::protoviolation, "bad hash");
+      return fatal_error_.clone();
     }
     encoder_ = std::move(D.encoder);
     CHECK(encoder_ != nullptr);
@@ -100,6 +104,7 @@ class BroadcastFec : public td::ListNode {
   }
 
   td::Result<td::BufferSlice> get_part(td::uint32 seqno) {
+    TRY_STATUS(fatal_error_.clone());
     if (!ready_ || encoder_ == nullptr) {
       return td::Status::Error(ErrorCode::notready, "encoder not ready");
     }
@@ -165,6 +170,7 @@ class BroadcastFec : public td::ListNode {
   fec::FecType fec_type_;
 
   bool ready_ = false;
+  td::Status fatal_error_ = td::Status::OK();
   bool is_checked_ = false;
   std::unique_ptr<td::fec::Decoder> decoder_;
   std::unique_ptr<td::fec::Encoder> encoder_;
@@ -172,6 +178,7 @@ class BroadcastFec : public td::ListNode {
   std::set<adnl::AdnlNodeIdShort> completed_neighbours_;
   std::set<td::uint32> received_parts_;
   std::map<td::uint32, std::pair<td::BufferSlice, td::BufferSlice>> parts_;
+  std::vector<adnl::AdnlNodeIdShort> fixed_neighbours_;
   adnl::AdnlNodeIdShort src_peer_id_ = adnl::AdnlNodeIdShort::zero();
   td::BufferSlice data_;
 };
@@ -209,7 +216,15 @@ td::Status BroadcastFec::distribute_part(OverlayImpl *overlay, td::uint32 seqno)
   td::BufferSlice data_short = std::move(tls.first);
   td::BufferSlice data = std::move(tls.second);
 
-  auto nodes = overlay->get_neighbours(overlay->propagate_broadcast_to());
+  std::vector<adnl::AdnlNodeIdShort> nodes;
+  if (flags_ & Overlays::BroadcastFlagFixedNeighbours()) {
+    if (fixed_neighbours_.empty()) {
+      fixed_neighbours_ = overlay->get_broadcast_neighbours(overlay->propagate_broadcast_to());
+    }
+    nodes = fixed_neighbours_;
+  } else {
+    nodes = overlay->get_broadcast_neighbours(overlay->propagate_broadcast_to());
+  }
   auto manager = overlay->overlay_manager();
 
   auto &limiter = overlay->get_broadcasts_limiter(src_.compute_short_id(), certificate_.get());
@@ -294,7 +309,7 @@ td::Status BroadcastFecPart::run_checks(OverlayImpl *overlay, BroadcastFec *bcas
       overlay->check_source_eligible(source_, cert_.get(), broadcast_size_, /* is_fec = */ true,
                                      /* is_any_sender = */ flags_ & Overlays::BroadcastFlagAnySender(), src_peer_id_);
   if (r == BroadcastCheckResult::Forbidden) {
-    return td::Status::Error(ErrorCode::error, "broadcast is forbidden");
+    return td::Status::Error(ErrorCode::notready, "broadcast is forbidden");
   }
 
   if (r == BroadcastCheckResult::NeedCheck) {
@@ -494,17 +509,21 @@ td::Status BroadcastsFec::process_broadcast(OverlayImpl *overlay, adnl::AdnlNode
     return td::Status::Error(ErrorCode::notready, "short part of unknown broadcast");
   }
   auto &bcast = *it->second;
+  TRY_STATUS(bcast.fatal_error_.clone());
   if (!bcast.ready_) {
     return td::Status::Error(ErrorCode::protoviolation, "short part of not finished broadcast");
   }
   TRY_STATUS(overlay->check_date(bcast.date_));
+  auto seqno = static_cast<td::uint32>(broadcast->seqno_);
+  if (seqno >= bcast.fec_type_.symbols_count() * 2 + 4) {
+    return td::Status::Error("too big seqno");
+  }
 
   auto source = PublicKey{broadcast->src_};
   auto part_data_hash = broadcast->part_data_hash_;
   auto broadcast_hash = bcast.hash_;
   auto part_hash = compute_broadcast_part_id(broadcast_hash, part_data_hash, broadcast->seqno_);
   TRY_RESULT(cert, Certificate::create(std::move(broadcast->certificate_)));
-  auto seqno = static_cast<td::uint32>(broadcast->seqno_);
   TRY_RESULT(part_data, bcast.get_part(seqno));
   if (part_data_hash != td::sha256_bits256(part_data)) {
     return td::Status::Error(ErrorCode::protoviolation, "wrong part data hash");

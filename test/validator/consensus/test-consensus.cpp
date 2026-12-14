@@ -257,7 +257,10 @@ class TestOverlayNode : public td::actor::SpawnsWith<Bus>, public td::actor::Con
   }
 
   void receive_candidate(CandidateRef candidate) {
-    owning_bus().publish<CandidateReceived>(candidate);
+    auto decoded = Candidate::deserialize_from_broadcast(candidate->serialize_for_broadcast(), candidate->leader,
+                                                         *owning_bus(), candidate->id.slot)
+                       .move_as_ok();
+    owning_bus().publish<CandidateReceived>(std::move(decoded));
   }
 
   td::actor::Task<td::BufferSlice> receive_query(PeerValidator src, td::BufferSlice query) {
@@ -351,13 +354,12 @@ class TestManagerFacade : public ManagerFacade {
       , test_consensus_(test_consensus) {
   }
 
-  td::actor::Task<BlockCandidate> collate_block(CollateParams params,
-                                                td::CancellationToken cancellation_token) override {
+  td::actor::Task<GeneratedCandidate> collate_block(CollateParams params,
+                                                    td::CancellationToken cancellation_token) override {
     CHECK(params.prev.size() == 1);
     uint32_t prev_seqno = params.prev[0].seqno();
     LOG(WARNING) << "Collate block #" << prev_seqno + 1;
     CHECK(params.shard == SHARD);
-    CHECK(params.min_masterchain_block_id == MIN_MC_BLOCK_ID);
 
     CHECK(params.prev_block_state_roots.size() == 1 &&
           params.prev_block_state_roots[0]->get_hash() == gen_shard_state(prev_seqno)->get_hash());
@@ -428,7 +430,7 @@ class TestManagerFacade : public ManagerFacade {
         params.creator,
         BlockIdExt(BlockId(params.shard, prev_seqno + 1), block_root->get_hash().bits(), td::sha256_bits256(data)),
         td::sha256_bits256(collated_data), data.clone(), collated_data.clone());
-    co_return std::move(candidate);
+    co_return GeneratedCandidate{.candidate = std::move(candidate)};
   }
 
   td::actor::Task<ValidateCandidateResult> validate_block_candidate(BlockCandidate candidate, ValidateParams params,
@@ -439,18 +441,31 @@ class TestManagerFacade : public ManagerFacade {
     CHECK(params.prev[0].shard_full() == SHARD);
     CHECK(candidate.id.shard_full() == SHARD);
     CHECK(candidate.id.seqno() == prev_seqno + 1);
-    CHECK(params.prev_block_state_roots.size() == 1 &&
-          params.prev_block_state_roots[0]->get_hash() == gen_shard_state(prev_seqno)->get_hash());
+    CHECK(!candidate.id.is_masterchain() ||
+          (params.prev_block_state_roots.size() == 1 &&
+           params.prev_block_state_roots[0]->get_hash() == gen_shard_state(prev_seqno)->get_hash()));
+    auto creator = PublicKey{pubkeys::Ed25519{candidate.pubkey}}.compute_short_id();
+    CHECK(params.candidate_roots.not_null() == (params.local_validator_id != creator));
+    if (params.candidate_roots.not_null()) {
+      CHECK(params.candidate_roots->block_root->get_hash().as_bits256() == candidate.id.root_hash);
+      CHECK(params.candidate_roots->block_file_hash == td::sha256_bits256(candidate.data));
+      CHECK(params.candidate_roots->collated_file_hash == td::sha256_bits256(candidate.collated_data));
+    }
     co_await td::actor::coro_sleep(td::Timestamp::in(td::Random::fast(VALIDATION_TIME.first, VALIDATION_TIME.second)));
-    co_return CandidateAccept{.ok_from_utime = co_await get_candidate_gen_utime_exact(candidate)};
+    co_return CandidateAccept{.ok_from_utime =
+                                  co_await get_candidate_gen_utime_exact(candidate, params.candidate_roots)};
   }
 
   td::actor::Task<> accept_block(BlockIdExt id, td::Ref<BlockData> data, size_t creator_idx,
-                                 td::Ref<block::BlockSignatureSet> signatures, int block_broadcast_mode,
-                                 int finality_broadcast_mode, bool send_shard_block_desc, bool apply) override;
+                                 td::Ref<block::BlockSignatureSet> signatures, int finality_broadcast_mode,
+                                 bool apply) override;
 
   td::actor::Task<td::Ref<vm::Cell>> wait_block_state_root(BlockIdExt block_id, td::Timestamp timeout) override;
   td::actor::Task<td::Ref<BlockData>> wait_block_data(BlockIdExt block_id, td::Timestamp timeout) override;
+
+  td::actor::Task<double> get_sync_delay() override {
+    co_return 0.0;
+  }
 
  private:
   size_t node_idx_;
@@ -694,6 +709,7 @@ class TestConsensus : public td::actor::Actor {
         .max_block_size = 1 << 20,
         .max_collated_data_size = 1 << 20,
         .slots_per_leader_window = SLOTS_PER_LEADER_WINDOW,
+        .full_collated_data_enabled = true,
         .noncritical_params = {.target_rate{TARGET_RATE_MS}},
     };
     bus->session_id = SESSION_ID;
@@ -704,8 +720,7 @@ class TestConsensus : public td::actor::Actor {
                              PSTRING() << "consensus." << node_idx << "." << instance_idx);
     inst.status = Instance::Running;
     inst.bus.publish<BlockFinalizedInMasterchain>(last_accepted_block_);
-    inst.bus.publish<Start>(
-        td::make_ref<ChainState>(ChainState::ZerostateTip{FIRST_PARENT, gen_shard_state(0)}, MIN_MC_BLOCK_ID));
+    inst.bus.publish<Start>(td::make_ref<ChainState>(ChainState::ZerostateTip{FIRST_PARENT, gen_shard_state(0)}));
     LOG(ERROR) << "Starting node #" << node_idx << "." << instance_idx;
   }
 
@@ -888,8 +903,7 @@ class TestConsensus : public td::actor::Actor {
 
 td::actor::Task<> TestManagerFacade::accept_block(BlockIdExt id, td::Ref<BlockData> data, size_t creator_idx,
                                                   td::Ref<block::BlockSignatureSet> signatures,
-                                                  int block_broadcast_mode, int finality_broadcast_mode,
-                                                  bool send_shard_block_desc, bool apply) {
+                                                  int finality_broadcast_mode, bool apply) {
   CHECK(id.shard_full() == SHARD);
   LOG(WARNING) << "Accept block #" << id.seqno() << " (" << (signatures->is_final() ? "final" : "notarize")
                << " signatures), creator_idx=" << creator_idx;

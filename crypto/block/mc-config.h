@@ -25,6 +25,7 @@
 
 #include "common/bitstring.h"
 #include "common/refcnt.hpp"
+#include "keys/keys.hpp"
 #include "ton/ton-shard.h"
 #include "ton/ton-types.h"
 #include "vm/db/StaticBagOfCellsDb.h"
@@ -63,6 +64,7 @@ struct TotalValidatorSet {
   int main;
   td::uint64 total_weight;
   std::vector<ValidatorDescr> list;
+  std::map<ton::PublicKeyHash, size_t> key_to_idx;
   TotalValidatorSet() = default;
   TotalValidatorSet(unsigned _since, unsigned _until, int _total, int _main = 0)
       : utime_since(_since), utime_until(_until), total(_total), main(_main > 0 ? _main : _total), total_weight(0) {
@@ -160,6 +162,9 @@ class McShardHashI : public td::CntObject {
 
 struct StorageUsed {
   td::uint64 cells = 0, bits = 0;
+};
+struct StorageUsedFull {
+  td::uint64 cells = 0, bits = 0, refs = 0;
 };
 
 struct McShardHash : public McShardHashI {
@@ -414,11 +419,16 @@ struct SizeLimitsConfig {
   // enabled in global version 15
   td::uint32 max_total_msg_bits = (1 << 21) * 5 / 2;
   td::uint32 max_total_msg_cells = (1 << 13) * 5 / 2;
+
+  // enabled in global version 16, see GlobalVersions.md for details
+  td::uint32 out_msg_queue_size_hard_limit = 18000;
+  td::uint32 out_msg_queue_size_soft_limit = 12000;
 };
 
 struct ValidatorRegistryConfig {
-  ton::StdSmcAddress contract_address;
-  td::uint32 max_collators_per_validator;
+  ton::StdSmcAddress contract_address = ton::StdSmcAddress::zero();
+  td::uint32 legacy_max_collators_per_validator = 0;
+  td::uint32 node_update_period = 600;
 };
 
 struct CatchainValidatorsConfig {
@@ -677,6 +687,7 @@ class Config {
     return cur_validators_;
   }
   std::pair<ton::UnixTime, ton::UnixTime> get_validator_set_start_stop(int next = 0) const;
+  td::Result<td::uint32> get_validator_elections_end_before() const;
   ton::NewConsensusConfig get_new_consensus_config(ton::WorkchainId wc) const;
   bool foreach_config_param(std::function<bool(int, Ref<vm::Cell>)> scan_func) const;
   Ref<WorkchainInfo> get_workchain_info(ton::WorkchainId workchain_id) const;

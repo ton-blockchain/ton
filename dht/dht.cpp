@@ -78,6 +78,8 @@ td::Result<td::actor::ActorOwn<Dht>> Dht::create_client(adnl::AdnlNodeIdShort id
 }
 
 void DhtMemberImpl::start_up() {
+  td::actor::send_closure(adnl_, &adnl::Adnl::enable_native_adnl_ingress, id_);
+
   std::vector<td::int32> methods = {ton_api::dht_getSignedAddressList::ID,
                                     ton_api::dht_findNode::ID,
                                     ton_api::dht_findValue::ID,

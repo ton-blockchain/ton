@@ -1,8 +1,11 @@
+#include <algorithm>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "auto/tl/ton_api.hpp"
+#include "auto/tl/tonlib_api.h"
 #include "td/actor/coro_utils.h"
-#include "td/utils/Heap.h"
 #include "td/utils/as.h"
 
 #include "quic-pimpl.h"
@@ -10,13 +13,8 @@
 
 namespace ton::quic {
 
-static td::Result<adnl::AdnlNodeIdShort> parse_peer_id(td::Slice peer_public_key) {
-  if (peer_public_key.size() != 32) {
-    return td::Status::Error("peer public key must be 32 bytes");
-  }
-  td::Bits256 key_bits;
-  key_bits.as_slice().copy_from(peer_public_key);
-  return adnl::AdnlNodeIdFull(PublicKey(pubkeys::Ed25519(key_bits))).compute_short_id();
+static td::Status connection_wait_timeout() {
+  return td::Status::Error(ErrorCode::timeout, "timeout while waiting for a connection");
 }
 
 class QuicSender::ServerCallback final : public QuicServer::Callback {
@@ -24,229 +22,50 @@ class QuicSender::ServerCallback final : public QuicServer::Callback {
   explicit ServerCallback(td::actor::ActorId<QuicSender> sender) : sender_(sender) {
   }
 
-  td::Status on_connected(QuicConnectionId cid, td::SecureString local_public_key, td::SecureString peer_public_key,
-                          bool is_outbound) override {
-    auto server = td::actor::actor_dynamic_cast<QuicServer>(td::actor::actor_id());
-    CHECK(!server.empty());
-    TRY_RESULT(peer_id, parse_peer_id(peer_public_key));
-    TRY_RESULT(local_id, parse_peer_id(local_public_key));
-    auto &conn = connections_[cid];
-    conn.local_id = local_id;
-    conn.peer_id = peer_id;
-    td::actor::send_closure(sender_, &QuicSender::on_connected, server, cid, local_id, peer_id, is_outbound);
+  td::Status on_connected(QuicConnectionId cid, adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id,
+                          bool is_outbound, QuicServer::PeerMtuInfo peer_info) override {
+    td::actor::send_closure(sender_, &QuicSender::on_connected, server_actor(), cid, local_id, peer_id, is_outbound,
+                            peer_info);
     return td::Status::OK();
   }
 
-  td::Status on_stream(QuicConnectionId cid, QuicStreamID sid, td::BufferSlice data, bool is_end) override {
-    TRY_RESULT(stream, get_or_create_stream(cid, sid));
-    auto &state = *stream.state;
-    if (stream.inserted) {
-      td::uint64 mtu = get_peer_mtu_(stream.local_id, stream.peer_id);
-      apply_stream_options(state, StreamOptions{mtu});
-    }
-    if (state.is_failed()) {
-      LOG(INFO) << "got data for closed stream, ignore cid=" << cid << " sid=" << sid;
-      return td::Status::Error("stream failed");
-    }
-    state.append(std::move(data));
-    auto status = state.check_limits();
-    if (status.is_ok() && !is_end) {
-      return td::Status::OK();
-    }
-    if (status.is_error()) {
-      LOG(INFO) << "close stream cid=" << cid << " sid=" << sid << " due to " << status.error();
-      fail_stream(state, status.clone());
-      return status;
-    }
-    td::actor::send_closure(sender_, &QuicSender::on_stream_complete, cid, sid, state.extract());
-    return td::Status::OK();
+  // The FloodGuard reassembles and flood-accounts; we forward each complete admitted message (or the
+  // failure that ended the stream) straight onto the sender's stream-completion path.
+  void on_message(QuicConnectionId cid, QuicStreamID sid, td::Result<td::BufferSlice> message) override {
+    td::actor::send_closure(sender_, &QuicSender::on_stream_complete, server_actor(), cid, sid, std::move(message));
   }
 
   void on_closed(QuicConnectionId cid) override {
-    erase_connection(cid);
     td::actor::send_closure(sender_, &QuicSender::on_closed, cid);
   }
-  void on_stream_closed(QuicConnectionId cid, QuicStreamID sid) override {
-    erase_stream(cid, sid);
-    td::actor::send_closure(sender_, &QuicSender::on_stream_closed, cid, sid);
-  }
-
-  void set_stream_options(QuicConnectionId cid, QuicStreamID sid, StreamOptions options) override {
-    auto R = get_or_create_stream(cid, sid);
-    if (R.is_error()) {
+  void on_stream_closed(QuicConnectionId cid, StreamCloseEvent event) override {
+    if (event.initiator == StreamInitiator::Peer) {
+      if (event.direction == StreamDirection::Unidirectional) {
+        // This lands behind the payload in QuicSender's mailbox; only then may the peer reuse the
+        // stream credit.
+        td::actor::send_closure(sender_, &QuicSender::return_peer_uni_stream_credit, server_actor(), cid);
+      }
       return;
     }
-    apply_stream_options(*R.ok().state, options);
-  }
 
-  void loop(td::Timestamp now, StreamShutdownList &shutdown) override {
-    while (!timeout_heap_.empty() && td::Timestamp::at(timeout_heap_.top_key()).is_in_past(now)) {
-      auto *state = static_cast<StreamState *>(timeout_heap_.pop());
-      if (!state->is_failed()) {
-        fail_stream(*state, state->timeout_error());
-        shutdown.entries.push_back({state->cid, state->sid});
-      }
+    if (event.direction == StreamDirection::Unidirectional) {
+      td::actor::send_closure(sender_, &QuicSender::on_local_uni_stream_closed, cid, event.sid, event.clean);
+      return;
     }
-  }
 
-  td::Timestamp next_alarm() const override {
-    if (timeout_heap_.empty()) {
-      return td::Timestamp::never();
-    }
-    return td::Timestamp::at(timeout_heap_.top_key());
-  }
-
-  void set_peer_mtu_callback(std::function<td::uint64(adnl::AdnlNodeIdShort, adnl::AdnlNodeIdShort)> f) override {
-    get_peer_mtu_ = std::move(f);
+    td::actor::send_closure(sender_, &QuicSender::on_local_bidi_stream_closed, cid, event.sid);
   }
 
  private:
-  struct StreamState : public td::HeapNode {
-    QuicConnectionId cid;
-    QuicStreamID sid;
-
-    StreamState(QuicConnectionId cid, QuicStreamID sid) : cid(cid), sid(sid) {
+  td::actor::ActorId<QuicServer> server_actor() {
+    if (server_.empty()) {
+      server_ = td::actor::actor_dynamic_cast<QuicServer>(td::actor::actor_id());
     }
-
-    void append(td::BufferSlice data) {
-      CHECK(!failed_);
-      if (!data.empty()) {
-        total_size_ += data.size();
-        builder_.append(std::move(data));
-      }
-    }
-
-    bool is_failed() const {
-      return failed_;
-    }
-
-    void mark_failed() {
-      failed_ = true;
-      builder_ = {};
-    }
-
-    td::Status check_limits() const {
-      if (failed_) {
-        return td::Status::Error("stream already failed");
-      }
-      if (options_.max_size.has_value() && total_size_ > options_.max_size) {
-        return td::Status::Error(PSLICE() << "stream size limit exceeded: max=" << *options_.max_size
-                                          << " received=" << total_size_ << describe_query());
-      }
-      return td::Status::OK();
-    }
-
-    td::Status timeout_error() const {
-      return td::Status::Error(PSLICE() << "stream timeout exceeded: " << options_.timeout_seconds
-                                        << "s received=" << total_size_ << describe_query());
-    }
-
-    td::BufferSlice extract() {
-      CHECK(!failed_);
-      return builder_.extract();
-    }
-
-    void set_options(StreamOptions options) {
-      options_ = options;
-    }
-
-   private:
-    td::BufferBuilder builder_;
-    td::uint64 total_size_{0};
-    StreamOptions options_;
-    bool failed_{false};
-
-    // An inbound stream answers no query of ours, so there is nothing to name.
-    std::string describe_query() const {
-      if (options_.query_magic == 0) {
-        return {};
-      }
-      return PSTRING() << " query_size=" << options_.query_size
-                       << " query_tl=" << metrics::tl_name(options_.query_magic);
-    }
-  };
+    return server_;
+  }
 
   td::actor::ActorId<QuicSender> sender_;
-
-  struct Connection {
-    adnl::AdnlNodeIdShort local_id;
-    adnl::AdnlNodeIdShort peer_id;
-    std::map<QuicStreamID, StreamState> streams;
-  };
-  std::map<QuicConnectionId, Connection> connections_;
-  td::KHeap<double> timeout_heap_;
-  std::function<td::uint64(adnl::AdnlNodeIdShort, adnl::AdnlNodeIdShort)> get_peer_mtu_;
-
-  struct StreamLookup {
-    StreamState *state;
-    bool inserted;
-    adnl::AdnlNodeIdShort local_id;
-    adnl::AdnlNodeIdShort peer_id;
-  };
-
-  td::Result<StreamLookup> get_or_create_stream(QuicConnectionId cid, QuicStreamID sid) {
-    auto it = connections_.find(cid);
-    if (it == connections_.end()) {
-      return td::Status::Error("unknown connection");
-    }
-    auto it2 = it->second.streams.try_emplace(sid, StreamState{cid, sid});
-    return StreamLookup{
-        .state = &it2.first->second,
-        .inserted = it2.second,
-        .local_id = it->second.local_id,
-        .peer_id = it->second.peer_id,
-    };
-  }
-
-  void erase_stream(QuicConnectionId cid, QuicStreamID sid) {
-    auto cid_it = connections_.find(cid);
-    if (cid_it == connections_.end()) {
-      return;
-    }
-    auto &by_sid = cid_it->second.streams;
-    auto sid_it = by_sid.find(sid);
-    if (sid_it == by_sid.end()) {
-      return;
-    }
-    if (sid_it->second.in_heap()) {
-      timeout_heap_.erase(&sid_it->second);
-    }
-    by_sid.erase(sid_it);
-  }
-
-  void erase_connection(QuicConnectionId cid) {
-    auto it = connections_.find(cid);
-    if (it == connections_.end()) {
-      return;
-    }
-    for (auto &[sid, state] : it->second.streams) {
-      if (state.in_heap()) {
-        timeout_heap_.erase(&state);
-      }
-    }
-    connections_.erase(it);
-  }
-
-  void apply_stream_options(StreamState &state, const StreamOptions &options) {
-    state.set_options(options);
-    if (options.timeout) {
-      if (state.in_heap()) {
-        timeout_heap_.fix(options.timeout.at(), &state);
-      } else {
-        timeout_heap_.insert(options.timeout.at(), &state);
-      }
-    } else if (state.in_heap()) {
-      timeout_heap_.erase(&state);
-    }
-  }
-
-  void fail_stream(StreamState &state, td::Status error) {
-    if (state.in_heap()) {
-      timeout_heap_.erase(&state);
-    }
-    state.mark_failed();
-    td::actor::send_closure(sender_, &QuicSender::on_stream_complete, state.cid, state.sid, std::move(error));
-  }
+  td::actor::ActorId<QuicServer> server_;
 };
 
 td::Result<td::IPAddress> QuicSender::get_ip_address(const adnl::AdnlNode &node) {
@@ -271,11 +90,16 @@ td::Result<td::IPAddress> QuicSender::get_ip_address(const adnl::AdnlNode &node)
 }
 
 QuicSender::QuicSender(td::actor::ActorId<adnl::AdnlPeerTable> adnl, td::actor::ActorId<keyring::Keyring> keyring,
-                       QuicServer::Options options)
-    : AdnlSenderEx(/* default_mtu = */ adnl::Adnl::get_mtu())
+                       QuicServer::Options options, FloodLimits flood_limits)
+    : AdnlSenderEx(/* default_mtu = */ 2048)
     , adnl_(std::move(adnl))
     , keyring_(std::move(keyring))
-    , server_options_(options) {
+    , server_options_(options)
+    , flood_limits_(flood_limits) {
+  // Our outbound connections carry only the streams we open; the peer replies on them and never
+  // opens its own. Advertise no peer-stream credit so the transport layer refuses any it tries.
+  server_options_.outbound_max_peer_streams_bidi = 0;
+  server_options_.outbound_max_peer_streams_uni = 0;
 }
 
 void QuicSender::send_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, td::BufferSlice data) {
@@ -284,7 +108,8 @@ void QuicSender::send_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort d
 
 void QuicSender::send_query(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, std::string name,
                             td::Promise<td::BufferSlice> promise, td::Timestamp timeout, td::BufferSlice data) {
-  connect(std::move(promise), send_query_coro(src, dst, std::move(name), timeout, std::move(data), std::nullopt));
+  connect(std::move(promise),
+          send_query_coro(src, dst, std::move(name), timeout, std::move(data), flood_limits_.default_max_answer_size));
 }
 
 void QuicSender::send_query_ex(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, std::string name,
@@ -295,15 +120,57 @@ void QuicSender::send_query_ex(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort 
 
 void QuicSender::get_conn_ip_str(adnl::AdnlNodeIdShort l_id, adnl::AdnlNodeIdShort p_id,
                                  td::Promise<td::string> promise) {
-  connect(std::move(promise), get_conn_ip_str_coro(l_id, p_id));
+  auto path = AdnlPath{l_id, p_id};
+  std::shared_ptr<Connection> connection;
+  if (auto it = outbound_.find(path); it != outbound_.end() && it->second->is_ready) {
+    connection = it->second;
+  } else if (auto it = inbound_.find(path); it != inbound_.end() && it->second->is_ready) {
+    connection = it->second;
+  }
+  if (!connection) {
+    promise.set_value("undefined");
+    return;
+  }
+  td::actor::send_closure(connection->server, &QuicServer::get_conn_ip_str, connection->cid, std::move(promise));
+}
+
+void QuicSender::get_known_peer_ip_str(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id,
+                                       td::Promise<td::string> promise) {
+  auto on_live_ip = [adnl = adnl_, local_id, peer_id,
+                     promise = std::move(promise)](td::Result<td::string> live) mutable {
+    if (live.is_ok() && live.ok() != "undefined") {
+      promise.set_value(live.move_as_ok());
+      return;
+    }
+    auto on_cached_node = promise.wrap([](adnl::AdnlNode node) -> td::Result<td::string> {
+      TRY_RESULT(ip, get_ip_address(node));
+      return PSTRING() << ip.get_ip_str() << ":" << ip.get_port();
+    });
+    td::actor::send_closure(adnl, &adnl::AdnlPeerTable::get_cached_peer_node, local_id, peer_id,
+                            std::move(on_cached_node));
+  };
+  get_conn_ip_str(local_id, peer_id, std::move(on_live_ip));
 }
 
 void QuicSender::set_quic_options(QuicServer::Options options) {
   server_options_ = options;
+  server_options_.outbound_max_peer_streams_bidi = 0;  // see constructor
+  server_options_.outbound_max_peer_streams_uni = 0;
+}
+
+void QuicSender::set_reserved_only(bool reserved_only) {
+  reserved_only_ = reserved_only;
+  for (auto &[port, server] : servers_by_port_) {
+    td::actor::send_closure(server, &QuicServer::set_reserved_only, reserved_only);
+  }
 }
 
 void QuicSender::add_id(adnl::AdnlNodeIdShort local_id) {
   add_local_id_coro(local_id).start().detach("add local id");
+}
+
+td::actor::Task<> QuicSender::add_id_and_wait(adnl::AdnlNodeIdShort local_id) {
+  return add_local_id_coro(local_id);
 }
 
 void QuicSender::log_stats(std::string reason) {
@@ -351,6 +218,15 @@ td::actor::Task<> QuicSender::collect(metrics::Context ctx) {
   co_return {};
 }
 
+td::actor::Task<bool> QuicSender::has_peer_connection(adnl::AdnlNodeIdShort peer_id) {
+  for (const auto &[cid, connection] : by_cid_) {
+    if (connection->path.second == peer_id) {
+      co_return true;
+    }
+  }
+  co_return false;
+}
+
 void QuicSender::on_mtu_updated(td::optional<adnl::AdnlNodeIdShort> local_id,
                                 td::optional<adnl::AdnlNodeIdShort> peer_id) {
   if (!local_id) {
@@ -373,7 +249,8 @@ void QuicSender::on_mtu_updated(td::optional<adnl::AdnlNodeIdShort> local_id,
     update_trust(outbound_);
 
     if (auto it = servers_by_id_.find(local_id.value()); it != servers_by_id_.end()) {
-      td::actor::send_closure(it->second, &QuicServer::set_peer_mtu, local_id.value(), peer_id.value(), peer_mtu.mtu);
+      td::actor::send_closure(it->second, &QuicServer::set_peer_mtu, local_id.value(), peer_id.value(), peer_mtu.mtu,
+                              peer_mtu.trusted);
     }
     return;
   }
@@ -391,7 +268,8 @@ QuicSender::Connection::~Connection() {
 
 void QuicSender::start_up() {
   AdnlSenderInterface::start_up();
-  alarm_timestamp() = td::Timestamp::now();
+  next_dial_backoff_gc_ = td::Timestamp::in(kDialBackoffGcPeriod);
+  update_waiter_alarm();
 }
 
 td::actor::Task<td::Unit> QuicSender::send_message_coro(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst,
@@ -405,9 +283,10 @@ td::actor::Task<td::Unit> QuicSender::send_message_coro(adnl::AdnlNodeIdShort sr
   if (R.is_error()) {
     // Fire-and-forget path: nobody upstream sees this error, so account the drop here. The counter
     // carries the rate (a stream-credit storm drops every message for seconds); the log is throttled
-    // to a breadcrumb.
-    auto reason =
-        R.error().code() == NGTCP2_ERR_STREAM_ID_BLOCKED ? metrics::Reason::limited : metrics::Reason::internal;
+    // to a breadcrumb. Exhausted stream credit and egress budget are backpressure, not failures.
+    auto code = R.error().code();
+    auto reason = code == NGTCP2_ERR_STREAM_ID_BLOCKED || code == EGRESS_BUDGET_EXCEEDED ? metrics::Reason::limited
+                                                                                         : metrics::Reason::internal;
     peer_metrics_.at(trust).app.record_dropped(metrics::Direction::out, reason);
     static metrics::SlowLogThrottle throttle;
     if (throttle.take()) {
@@ -422,34 +301,34 @@ td::actor::Task<td::Unit> QuicSender::send_message_coro_inner(std::shared_ptr<Co
                                                               td::BufferSlice data, td::int32 magic, Trust trust) {
   auto conn = co_await wait_connection_ready(std::move(connection));
   td::BufferSlice wire_data = create_serialize_tl_object<ton_api::quic_message>(std::move(data));
+  auto stream_id = co_await td::actor::ask(conn->server, &QuicServer::send_message, conn->cid, std::move(wire_data));
+  if (stream_id < 0) {
+    co_return td::Unit{};
+  }
   td::Timer timer;
-  auto stream_id = co_await td::actor::ask(conn->server, &QuicServer::send_stream, conn->cid,
-                                           StreamOptions{get_peer_mtu(conn->path.first, conn->path.second)},
-                                           std::move(wire_data), true);
-  // The peer answers every message with an empty response (see on_request), which lands in
-  // on_stream_complete and closes this entry — that is the only delivery confirmation we get.
-  // The receipt cannot overtake this emplace: send_stream only buffers the data and yields, so the
+  // Nothing comes back on a unidirectional stream, so confirmation is the transport's ack of the data:
+  // the stream closes once the peer has acknowledged all of it, and on_stream_closed records it.
+  // The close cannot overtake this emplace: send_message only buffers the data and yields, so the
   // datagram leaves in a later QuicServer turn, while our resumption was already queued on this
-  // actor when send_stream returned. Both arrive here in FIFO order.
-  conn->messages.emplace(stream_id, Connection::PendingMessage{.magic = magic, .timer = timer, .trust = trust});
+  // actor when send_message returned. Both arrive here in FIFO order.
+  CHECK(conn->messages.emplace(stream_id, Connection::PendingMessage{.magic = magic, .timer = timer, .trust = trust})
+            .second);
   co_return td::Unit{};
 }
 
 td::actor::Task<td::BufferSlice> QuicSender::send_query_coro(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst,
                                                              std::string name, td::Timestamp timeout,
                                                              td::BufferSlice data, std::optional<td::uint64> limit) {
+  if (timeout && timeout.is_in_past()) {
+    co_return connection_wait_timeout();
+  }
   auto magic = metrics::resolve_tl_magic(data.as_slice());
   auto conn = get_or_create_connection({src, dst});
   auto trust = conn->trust;
   peer_metrics_.at(trust).app.record(metrics::Kind::query, metrics::Direction::out, magic, data.size());
-  // Getting a connection is not part of the round trip: a cold handshake, or a peer that does not
-  // speak QUIC at all, would otherwise be timed as query latency. Such a failure is not a round trip.
-  conn = co_await wait_connection_ready(std::move(conn));
-  StreamOptions options{.max_size = limit,
-                        .timeout = timeout,
-                        .timeout_seconds = timeout ? timeout.at() - td::Time::now() : 0.0,
-                        .query_size = data.size(),
-                        .query_magic = magic};
+  // Connection setup is excluded from round-trip latency, but not from the caller's deadline.
+  conn = co_await wait_connection_ready(std::move(conn), timeout);
+  StreamOptions options{.max_size = limit, .deadline = timeout, .query_size = data.size(), .query_magic = magic};
   td::Timer timer;
   auto result = co_await send_query_coro_inner(std::move(conn), options, std::move(data), trust).wrap();
   peer_metrics_.at(trust).query_roundtrip.record(magic, dst, timer.elapsed(), result.is_ok());
@@ -473,11 +352,6 @@ td::actor::Task<td::BufferSlice> QuicSender::send_query_coro_inner(std::shared_p
   co_return co_await std::move(future);
 }
 
-td::actor::Task<std::string> QuicSender::get_conn_ip_str_coro(adnl::AdnlNodeIdShort l_id, adnl::AdnlNodeIdShort p_id) {
-  auto conn = co_await wait_connection_ready(get_or_create_connection({l_id, p_id}));
-  co_return "<quic connection>";
-}
-
 td::actor::Task<> QuicSender::add_local_id_coro(adnl::AdnlNodeIdShort local_id) {
   adnl::AdnlNode node = co_await td::actor::ask(adnl_, &adnl::Adnl::get_self_node, local_id);
   auto port = (co_await get_ip_address(node)).get_port();
@@ -497,7 +371,7 @@ td::actor::Task<> QuicSender::add_local_id_coro(adnl::AdnlNodeIdShort local_id) 
     server = it->second.get();
     td::actor::send_closure(server, &QuicServer::set_default_mtu, local_id, default_mtu);
     for (const auto &[peer_id, peer_mtu] : peers_mtu) {
-      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu);
+      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu, peer_mtu.trusted);
     }
     td::actor::send_closure(server, &QuicServer::add_identity, local_id,
                             td::Ed25519::PrivateKey(local_keys_.at(local_id).as_octet_string()));
@@ -505,11 +379,14 @@ td::actor::Task<> QuicSender::add_local_id_coro(adnl::AdnlNodeIdShort local_id) 
     auto identity = ServerIdentity{.local_id = local_id,
                                    .key = td::Ed25519::PrivateKey(local_keys_.at(local_id).as_octet_string())};
     auto owned = co_await QuicServer::create(port, std::make_unique<ServerCallback>(actor_id(this)), default_mtu,
-                                             std::move(identity), "ton", "0.0.0.0", server_options_);
+                                             std::move(identity), "ton", "0.0.0.0", server_options_, flood_limits_);
     server = owned.get();
     servers_by_port_[port] = std::move(owned);
+    if (reserved_only_) {
+      td::actor::send_closure(server, &QuicServer::set_reserved_only, true);
+    }
     for (const auto &[peer_id, peer_mtu] : peers_mtu) {
-      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu);
+      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu, peer_mtu.trusted);
     }
   }
   servers_by_id_[local_id] = server;
@@ -518,6 +395,9 @@ td::actor::Task<> QuicSender::add_local_id_coro(adnl::AdnlNodeIdShort local_id) 
 }
 
 std::shared_ptr<QuicSender::Connection> QuicSender::get_or_create_connection(AdnlPath path) {
+  if (!waiter_timeouts_.empty() && waiter_timeouts_.top_key().is_in_past()) {
+    alarm();
+  }
   auto iter = outbound_.find(path);
   if (iter == outbound_.end()) {
     auto connection = std::make_shared<Connection>();
@@ -531,28 +411,84 @@ std::shared_ptr<QuicSender::Connection> QuicSender::get_or_create_connection(Adn
 }
 
 td::actor::Task<std::shared_ptr<QuicSender::Connection>> QuicSender::wait_connection_ready(
-    std::shared_ptr<Connection> connection) {
+    std::shared_ptr<Connection> connection, td::Timestamp timeout) {
+  if (timeout && timeout.is_in_past()) {
+    if (!connection->init_started) {
+      CHECK(outbound_.erase(connection->path) == 1);
+    }
+    co_return connection_wait_timeout();
+  }
   if (connection->is_ready) {
     co_return connection;
   }
-  auto [future, promise] = td::actor::StartedTask<td::Unit>::make_bridge();
-  connection->waiting_ready.push_back(std::move(promise));
-
+  bool start_init = false;
   if (!connection->init_started) {
+    // No dial is in flight. Fail fast during backoff, but remove the placeholder so a later caller
+    // can create a fresh connection once the window elapses.
+    if (auto status = dial_backoff_.check(connection->path); status.is_error()) {
+      auto it = outbound_.find(connection->path);
+      if (it != outbound_.end() && it->second == connection) {
+        outbound_.erase(it);
+      }
+      co_return std::move(status);
+    }
+    start_init = true;
+  }
+  auto [future, promise] = td::actor::StartedTask<td::Unit>::make_bridge();
+  auto &waiting = connection->waiting_ready;
+  CHECK(waiting.size() <= Connection::MAX_WAITERS);
+  td::Promise<td::Unit> dropped;
+  if (waiting.size() == Connection::MAX_WAITERS) {
+    dropped = take_waiter(waiting.front());
+  }
+  auto waiter = waiting.emplace(waiting.end(), waiting, std::move(promise));
+  waiter->position = waiter;
+  if (timeout) {
+    waiter_timeouts_.insert(timeout, &*waiter);
+  }
+  update_waiter_alarm();
+
+  if (start_init) {
     connection->init_started = true;
     init_connection(connection->path, connection).start().detach("init connection");
   }
-
-  co_await std::move(future);
-
+  if (dropped) {
+    // Promise callbacks run inline; defer so retries cannot recurse through evictions.
+    td::actor::send_lambda_later(actor_id(this), [promise = std::move(dropped)]() mutable {
+      promise.set_error(td::Status::Error("dropped waiting for a connection"));
+    });
+  }
+  auto result = co_await std::move(future).wrap();
+  if (timeout && timeout.is_in_past()) {
+    co_return connection_wait_timeout();
+  }
+  co_await std::move(result);
   co_return connection;
+}
+
+td::Promise<td::Unit> QuicSender::take_waiter(Waiter &waiter) {
+  if (waiter.in_heap()) {
+    waiter_timeouts_.erase(&waiter);
+  }
+  CHECK(&*waiter.position == &waiter);
+  auto promise = std::move(waiter.promise);
+  waiter.queue.erase(waiter.position);
+  return promise;
+}
+
+void QuicSender::update_waiter_alarm() {
+  alarm_timestamp() = next_dial_backoff_gc_;
+  if (!waiter_timeouts_.empty()) {
+    alarm_timestamp().relax(waiter_timeouts_.top_key());
+  }
 }
 
 td::actor::Task<td::Unit> QuicSender::init_connection(AdnlPath path, std::shared_ptr<Connection> connection) {
   auto result = co_await init_connection_inner(path, connection).wrap();
   if (result.is_error()) {
-    // failed before any quic connection has been created
-    LOG(WARNING) << "Failed to init connection: " << path << " " << result.error();
+    // Failed before any quic connection existed: nothing was dialled, so nothing is backed off, and
+    // every send to this path retries the lookup — hence the throttled log.
+    LOG_EVERY(WARNING) << "Failed to init connection: " << path << " " << result.error();
     CHECK(outbound_.erase(path) == 1);
     finish_connection_init(connection, result.move_as_error());
   }
@@ -592,9 +528,31 @@ td::actor::Task<td::Unit> QuicSender::init_connection_inner(AdnlPath path, std::
 }
 
 void QuicSender::finish_connection_init(const std::shared_ptr<Connection> &connection, td::Result<td::Unit> result) {
-  auto promises = std::move(connection->waiting_ready);
-  for (auto &promise : promises) {
-    promise.set_result(result.clone());
+  auto waiters = std::exchange(connection->waiting_ready, {});
+  for (auto &waiter : waiters) {
+    if (waiter.in_heap()) {
+      waiter_timeouts_.erase(&waiter);
+    }
+  }
+  update_waiter_alarm();
+  for (auto &waiter : waiters) {
+    waiter.promise.set_result(result.clone());
+  }
+}
+
+void QuicSender::alarm() {
+  std::vector<td::Promise<td::Unit>> expired;
+  auto now = td::Timestamp::now();
+  if (next_dial_backoff_gc_.is_in_past(now)) {
+    dial_backoff_.gc();
+    next_dial_backoff_gc_ = td::Timestamp::in(kDialBackoffGcPeriod);
+  }
+  while (!waiter_timeouts_.empty() && waiter_timeouts_.top_key().is_in_past(now)) {
+    expired.push_back(take_waiter(*static_cast<Waiter *>(waiter_timeouts_.pop())));
+  }
+  update_waiter_alarm();
+  for (auto &promise : expired) {
+    promise.set_error(connection_wait_timeout());
   }
 }
 
@@ -628,7 +586,7 @@ td::Result<td::Unit> QuicSender::on_connected_inner(td::actor::ActorId<QuicServe
   }
 
   // Close existing inbound connection for same path if any
-  LOG(ERROR) << "Create inbound " << path;
+  LOG_EVERY(ERROR) << "Create inbound " << path;
   if (auto old_it = inbound_.find(path); old_it != inbound_.end()) {
     auto old_conn = old_it->second;
     td::actor::send_closure(old_conn->server, &QuicServer::on_connection_closed, old_conn->cid);
@@ -647,7 +605,8 @@ td::Result<td::Unit> QuicSender::on_connected_inner(td::actor::ActorId<QuicServe
 }
 
 void QuicSender::on_connected(td::actor::ActorId<QuicServer> server, QuicConnectionId cid,
-                              adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, bool is_outbound) {
+                              adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, bool is_outbound,
+                              QuicServer::PeerMtuInfo peer_info) {
   std::shared_ptr<Connection> connection;
   auto reject_reason = metrics::Reason::invalid;
   auto result = on_connected_inner(server, cid, local_id, peer_id, is_outbound, connection, reject_reason);
@@ -667,88 +626,147 @@ void QuicSender::on_connected(td::actor::ActorId<QuicServer> server, QuicConnect
   }
 
   CHECK(connection);
+  connection->trust = peer_info.trusted ? Trust::trusted : Trust::untrusted;
   connection->is_ready = true;
   td::actor::send_closure(server, &QuicServer::record_handshake_completed, is_outbound);
+  dial_backoff_.on_success(AdnlPath{local_id, peer_id});  // a handshake either way proves the peer is up
   finish_connection_init(connection, td::Unit{});
 }
 
-void QuicSender::on_stream_complete(QuicConnectionId cid, QuicStreamID stream_id, td::Result<td::BufferSlice> r_data) {
-  auto it = by_cid_.find(cid);
-  if (it == by_cid_.end()) {
-    LOG(ERROR) << "Unknown CID:" << cid << " SID:" << stream_id;
+void QuicSender::invalid_message(std::shared_ptr<Connection> connection, QuicStreamID stream_id, td::Slice data) {
+  LOG_EVERY(ERROR) << "unexpected message on " << (connection->is_outbound ? "outbound" : "inbound")
+                   << " connection CID:" << connection->cid << " SID:" << stream_id << " size:" << data.size()
+                   << " tl:" << metrics::tl_name(data) << " head:" << td::format::as_hex_dump<4>(data.truncate(32));
+}
+void QuicSender::on_stream_complete_inbound(std::shared_ptr<Connection> connection, QuicStreamID stream_id,
+                                            td::Result<td::BufferSlice> r_data) {
+  CHECK(connection->is_ready);
+  if (r_data.is_error()) {
+    // No shutdown here: whoever failed the stream already reset it — the deadline path resets
+    // directly, and a limit violation returns an error to the transport, which resets.
+    LOG_EVERY(ERROR) << "Failed to read request stream: " << connection->path << " " << r_data.error();
+  } else if (auto req_R = fetch_tl_object<ton_api::quic_Request>(r_data.ok().clone(), true); req_R.is_ok()) {
+    auto request = req_R.move_as_ok();
+    ton_api::downcast_call(*request, [&](auto &query) { on_request(connection, stream_id, query); });
+  } else {
+    invalid_message(connection, stream_id, r_data.ok());
+    td::actor::send_closure(connection->server, &QuicServer::shutdown_stream, connection->cid, stream_id);
+  }
+}
+
+void QuicSender::on_stream_complete_outbound(std::shared_ptr<Connection> connection, QuicStreamID stream_id,
+                                             td::Result<td::BufferSlice> r_data) {
+  if (!connection->is_ready) {
+    LOG_EVERY(ERROR) << "drop stream from unauthenticated connection CID:" << connection->path << " SID:" << stream_id;
     return;
   }
-  auto connection = it->second;
-
-  // Deliver only on a connection whose peer identity is confirmed: is_ready is set in on_connected
-  // once the peer key matched the expected peer; a not-yet-ready or init_error connection is being
-  // torn down, and delivering its streams would attribute traffic to an unauthenticated peer.
-  if (!connection->is_ready || connection->init_error) {
-    LOG(ERROR) << "drop stream from unauthenticated connection CID:" << cid << " SID:" << stream_id;
+  auto resp_it = connection->responses.find(stream_id);
+  if (resp_it == connection->responses.end()) {
+    // Legacy-bidi send_message streams register no response: the peer answers with an empty fin (or
+    // the stream errors) and completes here with nothing pending. Not an error — the query path
+    // registers a response entry, this one does not, so there is nothing to deliver. The empty fin is
+    // the message's receipt, so it closes the confirmation entry here; any payload instead is malformed.
+    auto is_receipt = r_data.is_ok() && r_data.ok().empty();
+    if (r_data.is_ok() && !is_receipt) {
+      invalid_message(connection, stream_id, r_data.ok());
+    }
+    record_message_confirmation(*connection, stream_id, is_receipt);
     return;
   }
 
   if (r_data.is_error()) {
-    record_message_delivery(*connection, stream_id, false);
-    auto resp_it = connection->responses.find(stream_id);
-    if (resp_it != connection->responses.end()) {
-      resp_it->second.promise.set_error(r_data.move_as_error());
-      connection->responses.erase(resp_it);
+    auto error = r_data.move_as_error();
+    LOG_EVERY(ERROR) << "Failed to read response stream: " << connection->path << " " << error;
+    resp_it->second.promise.set_error(std::move(error));
+  } else if (auto answer_R = fetch_tl_object<ton_api::quic_answer>(r_data.ok().clone(), true); answer_R.is_ok()) {
+    auto answer = answer_R.move_as_ok();
+    peer_metrics_.at(resp_it->second.trust)
+        .app.record(metrics::Kind::answer, metrics::Direction::in, answer->data_.as_slice());
+    resp_it->second.promise.set_value(std::move(answer->data_));
+  } else {
+    invalid_message(connection, stream_id, r_data.ok());
+    resp_it->second.promise.set_error(td::Status::Error("Invalid answer"));
+  }
+  connection->responses.erase(resp_it);
+  // No shutdown needed: the query was sent with fin and a complete answer means the peer fin'd
+  // too, so the stream retires on its own (unlike the inbound garbage path above).
+}
+
+void QuicSender::on_stream_complete(td::actor::ActorId<QuicServer> server, QuicConnectionId cid, QuicStreamID stream_id,
+                                    td::Result<td::BufferSlice> r_data) {
+  // Never attribute peer data until the handshake identity has been accepted. A dropped stream is
+  // still finished, or the guard would hold its in-flight charge forever.
+  auto it = by_cid_.find(cid);
+  if (it == by_cid_.end() || !it->second->is_ready || it->second->init_error) {
+    LOG_EVERY(ERROR) << "drop stream from unknown or unauthenticated connection CID:" << cid << " SID:" << stream_id;
+    if (stream_id >= 0) {
+      td::actor::send_closure(server, &QuicServer::shutdown_stream, cid, stream_id);
     }
     return;
   }
+  auto connection = it->second;
 
-  auto data = r_data.move_as_ok();
-  if (data.empty()) {
-    record_message_delivery(*connection, stream_id, true);
-    return;  // a message triggers an empty response, which is its delivery receipt
+  // An RFC 9221 datagram (pseudo-sid -1) carries a fire-and-forget message and nothing else; it is
+  // accepted only where requests are, on inbound connections.
+  if (stream_id < 0) {
+    if (connection->is_outbound || r_data.is_error()) {
+      return;
+    }
+    auto message = fetch_tl_object<ton_api::quic_message>(r_data.move_as_ok(), true);
+    if (message.is_ok()) {
+      on_request(std::move(connection), stream_id, *message.ok());
+    }
+    return;
   }
 
   // Requests are accepted only on inbound connections, answers only on outbound ones: an outbound
   // connection carries our own queries, so a request arriving on it (or an answer on an inbound one)
   // is misdirected.
-  if (!connection->is_outbound) {
-    auto req_R = fetch_tl_object<ton_api::quic_Request>(data.clone(), true);
-    if (req_R.is_ok()) {
-      auto request = req_R.move_as_ok();
-      ton_api::downcast_call(*request, [&](auto &query) { on_request(connection, stream_id, query); });
-      return;
-    }
+  if (connection->is_outbound) {
+    on_stream_complete_outbound(connection, stream_id, std::move(r_data));
   } else {
-    auto answer_R = fetch_tl_object<ton_api::quic_answer>(data.clone(), true);
-    if (answer_R.is_ok()) {
-      on_answer(*connection, stream_id, *answer_R.move_as_ok());
-      return;
-    }
+    on_stream_complete_inbound(connection, stream_id, std::move(r_data));
   }
-
-  LOG(ERROR) << "malformed message from CID:" << cid << " SID:" << stream_id << " size:" << data.size()
-             << " tl:" << metrics::tl_name(data.as_slice())
-             << " head:" << td::format::as_hex_dump<4>(data.as_slice().truncate(32));
 }
 
-void QuicSender::on_stream_closed(QuicConnectionId cid, QuicStreamID stream_id) {
+void QuicSender::return_peer_uni_stream_credit(td::actor::ActorId<QuicServer> server, QuicConnectionId cid) {
+  td::actor::send_closure(server, &QuicServer::release_peer_uni_stream_credit, cid);
+}
+
+void QuicSender::on_local_uni_stream_closed(QuicConnectionId cid, QuicStreamID sid, bool clean) {
   auto it = by_cid_.find(cid);
   if (it == by_cid_.end()) {
     return;
   }
-  auto connection = it->second;
-  record_message_delivery(*connection, stream_id, false);
-  auto resp_it = connection->responses.find(stream_id);
-  if (resp_it == connection->responses.end()) {
+  // A local uni stream closes cleanly only after the peer transport acknowledged data and FIN.
+  record_message_confirmation(*it->second, sid, clean);
+}
+
+void QuicSender::on_local_bidi_stream_closed(QuicConnectionId cid, QuicStreamID sid) {
+  auto it = by_cid_.find(cid);
+  if (it == by_cid_.end()) {
+    return;
+  }
+  auto &connection = *it->second;
+
+  // A legacy bidi message is confirmed by its empty receipt in on_stream_complete. If its stream
+  // closes while the message is still pending, a clean transport close is not a substitute.
+  record_message_confirmation(connection, sid, false);
+  auto resp_it = connection.responses.find(sid);
+  if (resp_it == connection.responses.end()) {
     return;
   }
   resp_it->second.promise.set_error(td::Status::Error("stream closed"));
-  connection->responses.erase(resp_it);
+  connection.responses.erase(resp_it);
 }
 
-void QuicSender::record_message_delivery(Connection &connection, QuicStreamID stream_id, bool ok) {
+void QuicSender::record_message_confirmation(Connection &connection, QuicStreamID stream_id, bool ok) {
   auto it = connection.messages.find(stream_id);
   if (it == connection.messages.end()) {
     return;
   }
   peer_metrics_.at(it->second.trust)
-      .message_delivery.record(it->second.magic, connection.path.second, it->second.timer.elapsed(), ok);
+      .message_confirmation.record(it->second.magic, connection.path.second, it->second.timer.elapsed(), ok);
   connection.messages.erase(it);
 }
 
@@ -771,10 +789,15 @@ void QuicSender::on_closed(QuicConnectionId cid) {
 
   // Nothing will confirm the messages still in flight on this connection.
   while (!connection->messages.empty()) {
-    record_message_delivery(*connection, connection->messages.begin()->first, false);
+    record_message_confirmation(*connection, connection->messages.begin()->first, false);
   }
 
   auto status = std::move(connection->init_error).value_or(td::Status::Error("connection closed"));
+  // An outbound connection that closed before it ever became ready is a failed dial (handshake
+  // failure or a peer close mid-handshake) — back it off. A ready connection closing later is normal.
+  if (connection->is_outbound && !connection->is_ready) {
+    dial_backoff_.on_failure(path, status);
+  }
   finish_connection_init(connection, std::move(status));
 }
 
@@ -787,35 +810,70 @@ void QuicSender::on_request(std::shared_ptr<Connection> connection, QuicStreamID
                             ton_api::quic_message &message) {
   peer_metrics_.at(connection->trust)
       .app.record(metrics::Kind::message, metrics::Direction::in, message.data_.as_slice());
-  td::actor::send_closure(adnl_, &adnl::AdnlPeerTable::deliver, connection->path.second, connection->path.first,
-                          std::move(message.data_));
-  // TODO: use unidirectional stream, so there will be no need to process result
-  td::actor::send_closure(connection->server, &QuicServer::send_stream, connection->cid, stream_id, td::BufferSlice{},
-                          true);
+  on_inbound_message(connection, stream_id, std::move(message.data_)).start_immediate().detach();
+}
+
+td::actor::Task<> QuicSender::on_inbound_message(std::shared_ptr<Connection> connection, QuicStreamID stream_id,
+                                                 td::BufferSlice data) {
+  // Hold the stream (and its in-flight charge) until the message is actually delivered, not just
+  // enqueued — otherwise the receipt below would release the charge before adnl handled the message,
+  // and a peer could pump messages past the in-flight budget.
+  auto delivered = co_await td::actor::ask(adnl_, &adnl::AdnlPeerTable::deliver_ex, connection->path.second,
+                                           connection->path.first, std::move(data))
+                       .wrap();
+  if (delivered.is_error()) {
+    LOG_EVERY(INFO) << "inbound message cid=" << connection->cid << " sid=" << stream_id << ": " << delivered.error();
+  }
+  if (stream_id < 0) {
+    co_return td::Unit{};  // a datagram held no stream and no in-flight charge
+  }
+  if (!ngtcp2_is_bidi_stream(stream_id)) {
+    // A unidirectional stream is already closed at the transport (its credit returned via
+    // on_stream_closed, queued behind the payload). This is the app's last word on it, which
+    // releases the guard's in-flight charge; the transport-level reset inside is a no-op.
+    td::actor::send_closure(connection->server, &QuicServer::shutdown_stream, connection->cid, stream_id);
+    co_return td::Unit{};
+  }
+  // A message on a bidirectional stream (an old peer, or message_streams_bidi) has a response half:
+  // the empty fin is its delivery receipt, and sending it only now — after the message was
+  // delivered — is what makes the peer's budget real backpressure.
+  auto sent = co_await td::actor::ask(connection->server, &QuicServer::send_stream, connection->cid,
+                                      std::variant<QuicStreamID, StreamOptions>{stream_id}, td::BufferSlice{}, true)
+                  .wrap();
+  if (sent.is_error()) {
+    LOG_EVERY(INFO) << "inbound message fin cid=" << connection->cid << " sid=" << stream_id << ": " << sent.error();
+  }
+  co_return td::Unit{};
 }
 
 td::actor::Task<> QuicSender::on_inbound_query(std::shared_ptr<Connection> connection, QuicStreamID stream_id,
                                                td::BufferSlice query) {
   auto trust = connection->trust;
   peer_metrics_.at(trust).app.record(metrics::Kind::query, metrics::Direction::in, query.as_slice());
+  // Admission already happened: the query was charged to the server's in-flight pool at dispatch,
+  // and the stream holds that charge until it closes — which this handler arranges below, either way.
   auto answer = co_await td::actor::ask(adnl_, &adnl::AdnlPeerTable::deliver_query, connection->path.second,
-                                        connection->path.first, std::move(query));
-  peer_metrics_.at(trust).app.record(metrics::Kind::answer, metrics::Direction::out, answer.as_slice());
-  td::BufferSlice wire_data = create_serialize_tl_object<ton_api::quic_answer>(std::move(answer));
-  td::actor::send_closure(connection->server, &QuicServer::send_stream, connection->cid, stream_id,
-                          std::move(wire_data), true);
-  co_return td::Unit{};
-}
+                                        connection->path.first, std::move(query))
+                    .wrap();
 
-void QuicSender::on_answer(Connection &connection, QuicStreamID stream_id, ton_api::quic_answer &answer) {
-  auto it = connection.responses.find(stream_id);
-  if (it == connection.responses.end()) {
-    LOG(ERROR) << "Answer from unknown stream_id";
-    return;
+  // Exactly one thing finishes the stream: the answer (send_stream resets it itself on failure), or
+  // the reset here when the query was refused or failed — so the peer fails fast instead of leaking
+  // the stream until the pending-stream deadline. All failures are expected: log, don't assert.
+  if (answer.is_error()) {
+    LOG_EVERY(INFO) << "inbound query cid=" << connection->cid << " sid=" << stream_id << ": " << answer.error();
+    td::actor::send_closure(connection->server, &QuicServer::shutdown_stream, connection->cid, stream_id);
+    co_return td::Unit{};
   }
-  peer_metrics_.at(it->second.trust).app.record(metrics::Kind::answer, metrics::Direction::in, answer.data_.as_slice());
-  it->second.promise.set_result(std::move(answer.data_));
-  connection.responses.erase(it);
+  auto data = answer.move_as_ok();
+  peer_metrics_.at(trust).app.record(metrics::Kind::answer, metrics::Direction::out, data.as_slice());
+  auto sent = co_await td::actor::ask(connection->server, &QuicServer::send_stream, connection->cid,
+                                      std::variant<QuicStreamID, StreamOptions>{stream_id},
+                                      create_serialize_tl_object<ton_api::quic_answer>(std::move(data)), true)
+                  .wrap();
+  if (sent.is_error()) {
+    LOG_EVERY(INFO) << "inbound answer cid=" << connection->cid << " sid=" << stream_id << ": " << sent.error();
+  }
+  co_return td::Unit{};
 }
 
 Trust QuicSender::peer_trust(const AdnlPath &path) {

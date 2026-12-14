@@ -295,6 +295,10 @@ void QuicConnectionPImpl::setup_settings_and_params(ngtcp2_settings& settings, n
   apply_platform_pmtu_policy(settings);
 
   settings.ack_thresh = options.ack_thresh;
+  // Without this ngtcp2 never gives up on a handshake (its default is UINT64_MAX), so a dial to an
+  // unreachable peer retransmits Initial packets forever and everything queued behind it waits with
+  // it. On expiry handle_expiry() closes the connection, which fails those waiters.
+  settings.handshake_timeout = options.handshake_timeout;
 
   ngtcp2_transport_params_default(&params);
   params.max_ack_delay = options.max_ack_delay;
@@ -302,7 +306,10 @@ void QuicConnectionPImpl::setup_settings_and_params(ngtcp2_settings& settings, n
   params.initial_max_streams_bidi = options.max_streams_bidi;
   params.initial_max_stream_data_bidi_remote = options.initial_max_stream_data_bidi_remote;
   params.initial_max_stream_data_bidi_local = options.initial_max_stream_data_bidi_local;
+  params.initial_max_streams_uni = options.max_streams_uni;
+  params.initial_max_stream_data_uni = options.initial_max_stream_data_uni;
   params.initial_max_data = options.initial_max_data;
+  params.max_datagram_frame_size = options.max_datagram_frame_size;
 }
 
 void QuicConnectionPImpl::setup_ngtcp2_callbacks(ngtcp2_callbacks& callbacks, bool is_client) {
@@ -326,10 +333,13 @@ void QuicConnectionPImpl::setup_ngtcp2_callbacks(ngtcp2_callbacks& callbacks, bo
   callbacks.get_new_connection_id = get_new_connection_id_cb;
   callbacks.remove_connection_id = remove_connection_id_cb;
   callbacks.handshake_completed = handshake_completed_cb;
+  callbacks.stream_open = stream_open_cb;
   callbacks.recv_stream_data = recv_stream_data_cb;
   callbacks.acked_stream_data_offset = acked_stream_data_offset_cb;
   callbacks.stream_close = stream_close_cb;
+  callbacks.stream_reset = stream_reset_cb;
   callbacks.extend_max_stream_data = extend_max_stream_data_cb;
+  callbacks.recv_datagram = recv_datagram_cb;
 }
 
 void QuicConnectionPImpl::finish_quic_init(const QuicConnectionId& scid) {
@@ -467,16 +477,18 @@ void QuicConnectionPImpl::commit_write(UdpMessageBuffer& msg_out, size_t n_write
   msg_out.gso_size = gso_size;
 }
 
-void QuicConnectionPImpl::prepare_stream_write(QuicStreamID sid, bool padding, StreamWriteContext& ctx,
+void QuicConnectionPImpl::prepare_stream_write(QuicStreamID sid, bool may_pad, StreamWriteContext& ctx,
                                                std::vector<ngtcp2_vec>& datav) {
   ctx = StreamWriteContext{};
-  if (padding) {
-    ctx.flags |= NGTCP2_WRITE_STREAM_FLAG_PADDING;
-  }
   datav.clear();
 
   if (sid == -1) {
     return;
+  }
+
+  ctx.flags = NGTCP2_WRITE_STREAM_FLAG_MORE;
+  if (may_pad) {
+    ctx.flags |= NGTCP2_WRITE_STREAM_FLAG_PADDING;
   }
 
   auto it = streams_.find(sid);
@@ -538,16 +550,15 @@ void QuicConnectionPImpl::finish_batch() {
 }
 
 ngtcp2_ssize QuicConnectionPImpl::write_streams_to_packet(ngtcp2_path* path, ngtcp2_pkt_info* pi, uint8_t* dest,
-                                                          size_t destlen, bool padding, ngtcp2_tstamp ts) {
+                                                          size_t destlen, bool may_pad, ngtcp2_tstamp ts) {
   ngtcp2_ssize n_write = 0;
   size_t streams_in_packet = 0;
 
   for (;;) {
     auto sid = next_ready_stream_id();
+    // Data-bearing packets may continue an aggregate; the final empty call stays short.
     StreamWriteContext ctx;
-    prepare_stream_write(sid, padding, ctx, write_datav_);
-
-    ctx.flags |= NGTCP2_WRITE_STREAM_FLAG_MORE;
+    prepare_stream_write(sid, may_pad, ctx, write_datav_);
     ngtcp2_ssize pdatalen = -1;
     n_write =
         ngtcp2_conn_writev_stream(conn(), path, pi, dest, destlen, sid == -1 ? nullptr : &pdatalen, ctx.flags, sid,
@@ -576,34 +587,69 @@ ngtcp2_ssize QuicConnectionPImpl::write_streams_to_packet(ngtcp2_path* path, ngt
   return n_write;
 }
 
-ngtcp2_ssize QuicConnectionPImpl::write_pkt_cb(ngtcp2_conn* /*conn*/, ngtcp2_path* path, ngtcp2_pkt_info* pi,
-                                               uint8_t* dest, size_t destlen, ngtcp2_tstamp ts, void* user_data) {
+ngtcp2_ssize QuicConnectionPImpl::write_frames_to_packet(ngtcp2_path* path, ngtcp2_pkt_info* pi, uint8_t* dest,
+                                                         size_t destlen, bool may_pad, ngtcp2_tstamp ts) {
+  if (next_ready_stream_id() != -1) {
+    return write_streams_to_packet(path, pi, dest, destlen, may_pad, ts);
+  }
+
+  auto n_write = write_datagrams_to_packet(path, pi, dest, destlen, may_pad, ts);
+  if (n_write != NGTCP2_ERR_WRITE_MORE) {
+    return n_write;
+  }
+
+  return write_streams_to_packet(path, pi, dest, destlen, may_pad, ts);
+}
+
+ngtcp2_ssize QuicConnectionPImpl::write_datagrams_to_packet(ngtcp2_path* path, ngtcp2_pkt_info* pi, uint8_t* dest,
+                                                            size_t destlen, bool may_pad, ngtcp2_tstamp ts) {
+  auto flags = NGTCP2_WRITE_DATAGRAM_FLAG_MORE | (may_pad ? NGTCP2_WRITE_DATAGRAM_FLAG_PADDING : 0u);
+  while (!pending_datagrams_.empty()) {
+    auto& data = pending_datagrams_.front();
+    int accepted = 0;
+    auto n_write = ngtcp2_conn_write_datagram(conn(), path, pi, dest, destlen, &accepted, flags, 0,
+                                              data.as_slice().ubegin(), data.size(), ts);
+    if (accepted != 0) {
+      datagrams_.at(metrics::Direction::out).inc();
+      pending_datagrams_.pop_front();
+    }
+    if (n_write != NGTCP2_ERR_WRITE_MORE) {
+      last_packet_streams_ = 0;
+      return n_write;
+    }
+  }
+  return NGTCP2_ERR_WRITE_MORE;
+}
+
+ngtcp2_ssize QuicConnectionPImpl::write_pkt_cb(ngtcp2_conn* conn, ngtcp2_path* path, ngtcp2_pkt_info* pi, uint8_t* dest,
+                                               size_t destlen, ngtcp2_tstamp ts, void* user_data) {
   auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
-  return pimpl->write_pkt_aggregate(path, pi, dest, destlen, ts);
+  if (pimpl->stop_packet_aggregation_) {
+    return 0;
+  }
+  auto n_write = pimpl->write_frames_to_packet(path, pi, dest, destlen, /*may_pad=*/true, ts);
+  // An aggregate has one destination, so an off-path validation packet ends it.
+  if (n_write > 0 && !ngtcp2_path_eq(path, ngtcp2_conn_get_path(conn))) {
+    pimpl->stop_packet_aggregation_ = true;
+  }
+  return n_write;
 }
 
-ngtcp2_ssize QuicConnectionPImpl::write_pkt_aggregate(ngtcp2_path* path, ngtcp2_pkt_info* pi, uint8_t* dest,
-                                                      size_t destlen, ngtcp2_tstamp ts) {
-  return write_streams_to_packet(path, pi, dest, destlen, false, ts);
-}
-
-td::Status QuicConnectionPImpl::produce_egress(UdpMessageBuffer& msg_out, bool use_gso, size_t max_packets) {
+td::Status QuicConnectionPImpl::produce_egress(UdpMessageBuffer& msg_out, size_t max_packets) {
   td::PerfWarningTimer w("produce_egress", 0.1);
+  CHECK(max_packets != 0);
 
   const auto ts = now_ts();
   auto path = make_path();
   ngtcp2_pkt_info pi{};
   size_t gso_size = 0;
-  ngtcp2_ssize n_write = -1;
+  const auto max_bytes = td::min(msg_out.storage.size(), ngtcp2_conn_get_send_quantum(conn()));
 
   start_batch();
-  if (use_gso) {
-    n_write = ngtcp2_conn_write_aggregate_pkt2(conn(), &path, &pi, reinterpret_cast<uint8_t*>(msg_out.storage.data()),
-                                               msg_out.storage.size(), &gso_size, &write_pkt_cb, max_packets, ts);
-  } else {
-    n_write = write_streams_to_packet(&path, &pi, reinterpret_cast<uint8_t*>(msg_out.storage.data()),
-                                      msg_out.storage.size(), false, ts);
-  }
+  stop_packet_aggregation_ = false;
+  auto n_write =
+      ngtcp2_conn_write_aggregate_pkt2(conn(), &path, &pi, reinterpret_cast<uint8_t*>(msg_out.storage.data()),
+                                       max_bytes, &gso_size, &write_pkt_cb, max_packets, ts);
   finish_batch();
 
   if (n_write < 0) {
@@ -625,6 +671,18 @@ void QuicConnectionPImpl::write_connection_close(UdpMessageBuffer& close_out, in
   } else {
     ngtcp2_ccerr_set_liberr(&err, liberr, nullptr, 0);
   }
+  write_connection_close(close_out, err);
+}
+
+// A deliberate application-level close (eviction, policy shed): carries our protocol's close code
+// and a short diagnostic reason instead of a transport error.
+void QuicConnectionPImpl::write_application_close(UdpMessageBuffer& close_out, td::uint64 code, td::Slice reason) {
+  ngtcp2_ccerr err{};
+  ngtcp2_ccerr_set_application_error(&err, code, reinterpret_cast<const uint8_t*>(reason.data()), reason.size());
+  write_connection_close(close_out, err);
+}
+
+void QuicConnectionPImpl::write_connection_close(UdpMessageBuffer& close_out, const ngtcp2_ccerr& err) {
   auto path = make_path();
   ngtcp2_pkt_info pi{};
   auto n = ngtcp2_conn_write_connection_close(conn(), &path, &pi, reinterpret_cast<uint8_t*>(close_out.storage.data()),
@@ -655,7 +713,18 @@ td::Status QuicConnectionPImpl::handle_ingress(const UdpMessageBuffer& msg_in, U
   }
   // ngtcp2 read_pkt contract: DROP_CONN/RETRY are discarded silently and DRAINING/CLOSING forbid any
   // further packet; every other error (including CRYPTO from a rejected SNI) gets a terminal close.
-  if (rv == NGTCP2_ERR_DROP_CONN || rv == NGTCP2_ERR_RETRY || rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
+  if (rv == NGTCP2_ERR_DRAINING) {
+    // The peer sent CONNECTION_CLOSE: surface its code and reason (our own notices carry http-style
+    // codes) so the close shows up in logs with a cause, not just "draining".
+    close_out.storage.truncate(0);
+    const ngtcp2_ccerr* ccerr = ngtcp2_conn_get_ccerr(conn());
+    auto reason =
+        ccerr->reasonlen != 0 ? td::Slice(reinterpret_cast<const char*>(ccerr->reason), ccerr->reasonlen) : td::Slice();
+    return td::Status::Error(
+        rv, PSTRING() << "closed by peer: " << (ccerr->type == NGTCP2_CCERR_TYPE_APPLICATION ? "app" : "transport")
+                      << " code=" << ccerr->error_code << " reason=\"" << reason << "\"");
+  }
+  if (rv == NGTCP2_ERR_DROP_CONN || rv == NGTCP2_ERR_RETRY || rv == NGTCP2_ERR_CLOSING) {
     close_out.storage.truncate(0);
   } else {
     write_connection_close(close_out, rv);
@@ -695,7 +764,17 @@ td::Result<QuicConnectionPImpl::InitialCidState> QuicConnectionPImpl::take_initi
 }
 
 void QuicConnectionPImpl::shutdown_stream(QuicStreamID sid) {
+  charge_minted_credit(sid, options_.max_stream_window);
   ngtcp2_conn_shutdown_stream(conn(), 0, sid, 1);
+}
+
+// ngtcp2 re-credits MAX_DATA by itself for an unfinished peer stream we stop or the peer resets: up to
+// the stream's receive window. Auto-tuning never grows that past max_stream_window; a stream refused
+// at open never had it extended at all, so its caller passes the initial window.
+void QuicConnectionPImpl::charge_minted_credit(QuicStreamID sid, td::uint64 window) {
+  if (unfinished_peer_streams_.erase(sid) != 0) {
+    ingress_shaper_.on_minted(window);
+  }
 }
 
 void QuicConnectionPImpl::set_stream_receive_credit_from_max_size(QuicStreamID sid, td::uint64 max_size) {
@@ -706,17 +785,34 @@ void QuicConnectionPImpl::set_stream_receive_credit_from_max_size(QuicStreamID s
   }
 }
 
-td::Result<QuicStreamID> QuicConnectionPImpl::open_stream() {
+td::Result<QuicStreamID> QuicConnectionPImpl::open_stream(StreamDirection direction, td::BufferSlice data, bool fin) {
+  // Before the stream exists: a refused send must not leave an open stream (and spent credit) behind.
+  auto overhead = options_.local_stream_overhead_bytes;
+  TRY_STATUS(check_egress_budget(overhead + data.size()));
   QuicStreamID sid;
 
-  int rv = ngtcp2_conn_open_bidi_stream(conn(), &sid, nullptr);
+  int rv;
+  if (direction == StreamDirection::Unidirectional) {
+    rv = ngtcp2_conn_open_uni_stream(conn(), &sid, nullptr);
+  } else {
+    rv = ngtcp2_conn_open_bidi_stream(conn(), &sid, nullptr);
+  }
   if (rv != 0) {
     // Carry rv as the status code so callers can classify (e.g. STREAM_ID_BLOCKED = flow control).
-    return td::Status::Error(rv, PSTRING() << "ngtcp2_conn_open_bidi_stream failed: " << ngtcp2_err_str(rv));
+    return td::Status::Error(rv, PSTRING() << "open stream failed: " << ngtcp2_err_str(rv));
   }
 
-  CHECK(streams_.emplace(sid, OutboundStreamState{}).second);
+  auto [it, inserted] = streams_.emplace(sid, OutboundStreamState{});
+  CHECK(inserted);
+  it->second.overhead = overhead;
+  egress_.charge(overhead);
+  append_stream(sid, it->second, std::move(data), fin);
   return sid;
+}
+
+bool QuicConnectionPImpl::peer_advertised_initial_uni_credit() const {
+  const auto* remote_params = ngtcp2_conn_get_remote_transport_params(conn());
+  return remote_params != nullptr && remote_params->initial_max_streams_uni > 0;
 }
 
 td::Status QuicConnectionPImpl::buffer_stream(QuicStreamID sid, td::BufferSlice data, bool fin) {
@@ -728,6 +824,22 @@ td::Status QuicConnectionPImpl::buffer_stream(QuicStreamID sid, td::BufferSlice 
   if (st.fin_pending || st.fin_submitted) {
     return td::Status::Error("stream already closed");
   }
+  TRY_STATUS(check_egress_budget(data.size()));
+  append_stream(sid, st, std::move(data), fin);
+  return td::Status::OK();
+}
+
+td::Status QuicConnectionPImpl::check_egress_budget(td::uint64 size) const {
+  auto cap = options_.max_outbound_buffered_bytes;
+  auto status = egress_.check(cap == 0 ? std::numeric_limits<td::uint64>::max() : cap, size);
+  if (status.is_error()) {
+    return td::Status::Error(EGRESS_BUDGET_EXCEEDED, PSLICE() << "egress " << status.message());
+  }
+  return td::Status::OK();
+}
+
+void QuicConnectionPImpl::append_stream(QuicStreamID sid, OutboundStreamState& st, td::BufferSlice data, bool fin) {
+  egress_.charge(data.size());
   st.writer_.append(std::move(data));
   st.reader_.sync_with_writer();
   st.pin_.sync_with_writer();
@@ -735,7 +847,24 @@ td::Status QuicConnectionPImpl::buffer_stream(QuicStreamID sid, td::BufferSlice 
     st.fin_pending = true;
   }
   mark_stream_ready(sid, st);
-  return td::Status::OK();
+}
+
+static constexpr size_t DATAGRAM_FRAME_OVERHEAD = 1 + 2;
+static constexpr size_t DATAGRAM_PACKET_OVERHEAD = 64;
+
+bool QuicConnectionPImpl::can_send_datagram(size_t size) const {
+  const auto* remote_params = ngtcp2_conn_get_remote_transport_params(conn());
+  return options_.max_datagram_frame_size != 0 && remote_params != nullptr &&
+         remote_params->max_datagram_frame_size > DATAGRAM_FRAME_OVERHEAD &&
+         size <= remote_params->max_datagram_frame_size - DATAGRAM_FRAME_OVERHEAD &&
+         size <= NGTCP2_MAX_UDP_PAYLOAD_SIZE - DATAGRAM_PACKET_OVERHEAD;
+}
+
+void QuicConnectionPImpl::send_datagram(td::BufferSlice data) {
+  if (pending_datagrams_.size() >= MAX_PENDING_DATAGRAMS) {
+    pending_datagrams_.pop_front();
+  }
+  pending_datagrams_.push_back(std::move(data));
 }
 
 void QuicConnectionPImpl::account_ingress_reject(TransportStats& transport_stats) {
@@ -764,6 +893,7 @@ QuicConnectionMetrics QuicConnectionPImpl::get_stats(TransportStats& transport_s
       .bytes = {{.in = info.bytes_recv, .out = info.bytes_sent}},
       .packets = {{.in = info.pkt_recv, .out = info.pkt_sent}},
       .stream_bytes = stream_bytes_,
+      .datagrams = datagrams_,
       .bytes_lost = info.bytes_lost,
       .packets_lost = info.pkt_lost,
       .bytes_in_flight = info.bytes_in_flight,
@@ -783,6 +913,29 @@ td::Timestamp QuicConnectionPImpl::get_expiry_timestamp() const {
   return from_ngtcp2_tstamp(ngtcp2_conn_get_expiry(conn()));
 }
 
+void QuicConnectionPImpl::start_ingress_shaping(IngressAggregate* aggregate) {
+  ingress_shaper_.start(aggregate);
+}
+
+void QuicConnectionPImpl::stop_ingress_shaping() {
+  unfinished_peer_streams_.clear();
+  if (auto debt = ingress_shaper_.stop()) {
+    ngtcp2_conn_extend_max_offset(conn(), debt);  // dump accrued debt: peer gets full credit now
+  }
+}
+
+td::uint64 QuicConnectionPImpl::grant_ingress(td::Timestamp now, td::uint64 cap) {
+  auto debt = ingress_shaper_.debt();
+  if (auto credit = ingress_shaper_.take(now, cap)) {
+    ngtcp2_conn_extend_max_offset(conn(), credit);
+  }
+  return debt - ingress_shaper_.debt();
+}
+
+td::uint64 QuicConnectionPImpl::ingress_debt() const {
+  return ingress_shaper_.debt();
+}
+
 bool QuicConnectionPImpl::is_expired() const {
   auto expiry = ngtcp2_conn_get_expiry(conn());
   return expiry != NGTCP2_TSTAMP_INF && expiry <= now_ts();
@@ -797,6 +950,10 @@ td::Result<QuicConnectionPImpl::ExpiryAction> QuicConnectionPImpl::handle_expiry
 
   if (rv == NGTCP2_ERR_IDLE_CLOSE) {
     return ExpiryAction::IdleClose;
+  }
+
+  if (rv == NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
+    return ExpiryAction::HandshakeTimeout;
   }
 
   return ExpiryAction::Close;
@@ -855,7 +1012,17 @@ int QuicConnectionPImpl::on_recv_stream_data(uint32_t flags, int64_t stream_id, 
   Callback::StreamDataEvent event{
       .sid = stream_id, .data = td::BufferSlice{data}, .fin = (flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0};
 
-  ngtcp2_conn_extend_max_offset(conn(), data.size());
+  // Shaped connections accrue debt; the server grants connection-window credit from the shared
+  // bucket in its paced round-robin drain (FloodGuard::drain_shaper). Unshaped ones extend at line rate.
+  // Per-stream credit (below) is never shaped.
+  if (ingress_shaper_.shaped()) {
+    ingress_shaper_.on_data(data.size());
+  } else {
+    ngtcp2_conn_extend_max_offset(conn(), data.size());
+  }
+  if (event.fin) {
+    unfinished_peer_streams_.erase(stream_id);
+  }
 
   auto status = callback_->on_stream_data(std::move(event));
   if (status.is_error()) {
@@ -887,6 +1054,7 @@ int QuicConnectionPImpl::on_acked_stream_data_offset(int64_t stream_id, uint64_t
   st.acked_prefix = offset + datalen;
   st.pin_.advance(datalen);
   stream_bytes_.at(metrics::Direction::out).inc(datalen);
+  egress_.release(datalen);
 
   if (datalen == 0) {
     CHECK(st.fin_submitted);
@@ -896,13 +1064,55 @@ int QuicConnectionPImpl::on_acked_stream_data_offset(int64_t stream_id, uint64_t
   return 0;
 }
 
-int QuicConnectionPImpl::on_stream_close(int64_t stream_id) {
-  streams_.erase(stream_id);
-  if (ngtcp2_is_bidi_stream(stream_id) && !ngtcp2_conn_is_local_stream(conn(), stream_id)) {
-    ngtcp2_conn_extend_max_streams_bidi(conn(), 1);
+int QuicConnectionPImpl::on_stream_close(int64_t stream_id, bool clean) {
+  if (auto it = streams_.find(stream_id); it != streams_.end()) {
+    egress_.release(it->second.pin_.size() + it->second.overhead);
+    streams_.erase(it);
   }
-  callback_->on_stream_closed(stream_id);
+  StreamCloseEvent event{
+      .sid = stream_id,
+      .initiator = ngtcp2_conn_is_local_stream(conn(), stream_id) ? StreamInitiator::Local : StreamInitiator::Peer,
+      .direction = ngtcp2_is_bidi_stream(stream_id) ? StreamDirection::Bidirectional : StreamDirection::Unidirectional,
+      .clean = clean};
+  // A peer bidi stream cannot close until both halves have closed, so our response is already done
+  // and its credit can return now. A peer uni stream closes on its receive side alone, while its
+  // payload may still be queued for upper-layer dispatch, so its credit is held until then.
+  if (event.initiator == StreamInitiator::Peer) {
+    if (event.direction == StreamDirection::Bidirectional) {
+      static_cast<void>(extend_peer_stream_credit(event.direction));
+    } else {
+      ++held_peer_uni_streams_;
+    }
+  }
+  callback_->on_stream_closed(event);
   return 0;
+}
+
+// ngtcp2 queues an ack-eliciting MAX_STREAMS on any pending extension, with no threshold of its
+// own, so returning credit one stream at a time costs the peer a MAX_STREAMS plus our ACK on every
+// message. Batching amortizes that. A batch never withholds more than a sixteenth of the peer's
+// window, and a window too small for that fraction to round up returns credit per stream.
+bool QuicConnectionPImpl::extend_peer_stream_credit(StreamDirection direction) {
+  const bool bidi = direction == StreamDirection::Bidirectional;
+  const size_t window = bidi ? options_.max_streams_bidi : options_.max_streams_uni;
+  auto& withheld = bidi ? withheld_bidi_credit_ : withheld_uni_credit_;
+
+  if (++withheld < std::clamp<size_t>(window / 16, 1, 64)) {
+    return false;
+  }
+  if (bidi) {
+    ngtcp2_conn_extend_max_streams_bidi(conn(), withheld);
+  } else {
+    ngtcp2_conn_extend_max_streams_uni(conn(), withheld);
+  }
+  withheld = 0;
+  return true;
+}
+
+bool QuicConnectionPImpl::release_peer_uni_stream_credit() {
+  CHECK(held_peer_uni_streams_ != 0);
+  --held_peer_uni_streams_;
+  return extend_peer_stream_credit(StreamDirection::Unidirectional);
 }
 
 int QuicConnectionPImpl::on_extend_max_stream_data(QuicStreamID sid) {
@@ -929,7 +1139,7 @@ int QuicConnectionPImpl::on_get_new_connection_id(ngtcp2_cid* cid, uint8_t* toke
 int QuicConnectionPImpl::on_remove_connection_id(const ngtcp2_cid* cid) {
   auto cid_r = QuicConnectionId::from_raw(cid->data, cid->datalen);
   if (cid_r.is_error()) {
-    LOG(ERROR) << "remove_connection_id received invalid cid";
+    LOG_EVERY(ERROR) << "remove_connection_id received invalid cid";
     return NGTCP2_ERR_CALLBACK_FAILURE;
   }
   if (local_cid_callbacks_enabled_) {
@@ -958,6 +1168,23 @@ int QuicConnectionPImpl::handshake_completed_cb(ngtcp2_conn* conn, void* user_da
   return pimpl->on_handshake_completed();
 }
 
+int QuicConnectionPImpl::stream_open_cb(ngtcp2_conn* conn, int64_t stream_id, void* user_data) {
+  auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
+  if (pimpl->ingress_shaper_.shaped()) {
+    pimpl->unfinished_peer_streams_.insert(stream_id);
+  }
+  // stream_open precedes both contiguous delivery and ngtcp2's out-of-order buffering. Resetting
+  // here sets STOP_SENDING, so a refused stream never allocates a reorder buffer.
+  if (pimpl->callback_->on_stream_open(stream_id).is_error()) {
+    const auto& options = pimpl->options_;
+    pimpl->charge_minted_credit(stream_id, ngtcp2_is_bidi_stream(stream_id)
+                                               ? options.initial_max_stream_data_bidi_remote
+                                               : options.initial_max_stream_data_uni);
+    return ngtcp2_conn_shutdown_stream(conn, 0, stream_id, 1) == 0 ? 0 : NGTCP2_ERR_CALLBACK_FAILURE;
+  }
+  return 0;
+}
+
 int QuicConnectionPImpl::recv_stream_data_cb(ngtcp2_conn* conn, uint32_t flags, int64_t stream_id, uint64_t offset,
                                              const uint8_t* data, size_t datalen, void* user_data,
                                              void* stream_user_data) {
@@ -971,10 +1198,27 @@ int QuicConnectionPImpl::acked_stream_data_offset_cb(ngtcp2_conn*, int64_t strea
   return pimpl->on_acked_stream_data_offset(stream_id, offset, datalen);
 }
 
-int QuicConnectionPImpl::stream_close_cb(ngtcp2_conn*, uint32_t /*flags*/, int64_t stream_id,
+int QuicConnectionPImpl::stream_reset_cb(ngtcp2_conn*, int64_t stream_id, uint64_t /*final_size*/,
                                          uint64_t /*app_error_code*/, void* user_data, void* /*stream_user_data*/) {
   auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
-  return pimpl->on_stream_close(stream_id);
+  pimpl->charge_minted_credit(stream_id, pimpl->options_.max_stream_window);
+  return 0;
+}
+
+int QuicConnectionPImpl::stream_close_cb(ngtcp2_conn*, uint32_t flags, int64_t stream_id, uint64_t /*app_error_code*/,
+                                         void* user_data, void* /*stream_user_data*/) {
+  auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
+  // A close carrying an app error code is a reset (ours or the peer's), not a delivered stream.
+  return pimpl->on_stream_close(stream_id, (flags & NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET) == 0);
+}
+
+int QuicConnectionPImpl::recv_datagram_cb(ngtcp2_conn*, uint32_t /*flags*/, const uint8_t* data, size_t datalen,
+                                          void* user_data) {
+  auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
+  pimpl->datagrams_.at(metrics::Direction::in).inc();
+  auto payload = datalen == 0 ? td::Slice{} : td::Slice{data, datalen};
+  pimpl->callback_->on_stream_data({.sid = -1, .data = td::BufferSlice{payload}, .fin = true}).ignore();
+  return 0;
 }
 
 int QuicConnectionPImpl::extend_max_stream_data_cb(ngtcp2_conn*, int64_t stream_id, uint64_t /*max_data*/,

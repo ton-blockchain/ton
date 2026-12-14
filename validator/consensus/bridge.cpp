@@ -32,31 +32,48 @@ class ManagerFacadeImpl : public ManagerFacade {
       : manager_(manager), validator_set_(std::move(validator_set)), opts_(std::move(opts)) {
   }
 
-  td::actor::Task<BlockCandidate> collate_block(CollateParams params,
-                                                td::CancellationToken cancellation_token) override {
+  td::actor::Task<GeneratedCandidate> collate_block(CollateParams params,
+                                                    td::CancellationToken cancellation_token) override {
+    if (!min_masterchain_block_id_.is_valid()) {
+      co_return td::Status::Error(ErrorCode::notready, "not inited");
+    }
     params.validator_set = validator_set_;
     params.collator_opts = opts_->get_collator_options();
-    auto [task, promise] = td::actor::StartedTask<BlockCandidate>::make_bridge();
+    params.min_masterchain_block_id = min_masterchain_block_id_;
+    auto [task, promise] = td::actor::StartedTask<GeneratedCandidate>::make_bridge();
     run_collate_query(std::move(params), manager_, std::move(cancellation_token), std::move(promise));
     co_return co_await std::move(task);
   }
 
   td::actor::Task<ValidateCandidateResult> validate_block_candidate(BlockCandidate candidate, ValidateParams params,
                                                                     td::Timestamp timeout) override {
+    if (!min_masterchain_block_id_.is_valid()) {
+      co_return td::Status::Error(ErrorCode::notready, "not inited");
+    }
     params.validator_set = validator_set_;
     params.parallel_validation = opts_->get_parallel_validation();
+    params.min_masterchain_block_id = min_masterchain_block_id_;
     auto [task, promise] = td::actor::StartedTask<ValidateCandidateResult>::make_bridge();
     run_validate_query(std::move(candidate), std::move(params), manager_, timeout, std::move(promise));
     co_return co_await std::move(task);
   }
 
   td::actor::Task<> accept_block(BlockIdExt id, td::Ref<BlockData> data, size_t creator_idx,
-                                 td::Ref<block::BlockSignatureSet> signatures, int block_broadcast_mode,
-                                 int finality_broadcast_mode, bool send_shard_block_desc, bool apply) override {
+                                 td::Ref<block::BlockSignatureSet> signatures, int finality_broadcast_mode,
+                                 bool apply) override {
+    td::actor::send_closure(manager_, &ValidatorManager::got_block_finality, id, signatures,
+                            BroadcastSource::consensus_overlay, [id](td::Result<> R) {
+                              if (R.is_error()) {
+                                VLOG(validator, WARNING) << "Block finality for " << id << " : " << R.move_as_error();
+                              }
+                            });
+    if (finality_broadcast_mode != 0) {
+      td::actor::send_closure(manager_, &ValidatorManager::send_block_finality_broadcast,
+                              BlockFinalityBroadcast{id, signatures}, finality_broadcast_mode);
+    }
     while (true) {
       auto [task, promise] = td::actor::StartedTask<>::make_bridge();
-      run_accept_block_query(id, data, {}, validator_set_, signatures, block_broadcast_mode, finality_broadcast_mode,
-                             send_shard_block_desc, apply, manager_, std::move(promise));
+      run_accept_block_query(id, data, {}, validator_set_, signatures, apply, manager_, std::move(promise));
       auto result = co_await std::move(task).wrap();
       if (result.is_ok() || result.error().code() == ErrorCode::cancelled) {
         break;
@@ -64,8 +81,6 @@ class ManagerFacadeImpl : public ManagerFacade {
       LOG_CHECK(result.error().code() == ErrorCode::timeout || result.error().code() == ErrorCode::notready)
           << "Failed to accept finalized block " << id << " : " << result.error();
       LOG(WARNING) << "Failed to accept finalized block " << id << ", retrying : " << result.error();
-      block_broadcast_mode = 0;
-      finality_broadcast_mode = 0;
       co_await td::actor::coro_sleep(td::Timestamp::in(1.0));
     }
     co_return {};
@@ -82,9 +97,13 @@ class ManagerFacadeImpl : public ManagerFacade {
   }
 
   void cache_block_candidate(BlockCandidate candidate) override {
-    td::actor::send_closure(manager_, &ValidatorManager::new_block_candidate_broadcast, candidate.id,
+    td::actor::send_closure(manager_, &ValidatorManager::add_cached_block_data, candidate.id,
                             validator_set_->get_catchain_seqno(), candidate.data.clone(),
-                            BroadcastSource::consensus_overlay, [](td::Result<>) {});
+                            BroadcastSource::consensus_overlay, [id = candidate.id](td::Result<> R) {
+                              if (R.is_error()) {
+                                VLOG(validator, WARNING) << "Cache block data for " << id << " : " << R.move_as_error();
+                              }
+                            });
   }
 
   void send_block_candidate_broadcast(BlockIdExt id, td::BufferSlice data, int mode) override {
@@ -93,14 +112,27 @@ class ManagerFacadeImpl : public ManagerFacade {
                             std::move(data), mode);
   }
 
+  void report_consensus_metrics(metrics::ConsensusMetrics metrics) override {
+    td::actor::send_closure(manager_, &ValidatorManager::add_consensus_metrics, std::move(metrics));
+  }
+
   void update_collator_options(td::Ref<ValidatorManagerOptions> opts) {
     opts_ = std::move(opts);
+  }
+
+  td::actor::Task<double> get_sync_delay() override {
+    co_return co_await td::actor::ask(manager_, &ValidatorManager::get_sync_delay);
+  }
+
+  void init_min_masterchain_block_id(BlockIdExt id) {
+    min_masterchain_block_id_ = id;
   }
 
  private:
   td::actor::ActorId<ValidatorManager> manager_;
   td::Ref<block::ValidatorSet> validator_set_;
   td::Ref<ValidatorManagerOptions> opts_;
+  BlockIdExt min_masterchain_block_id_;
 };
 
 class DbImpl : public Db {
@@ -148,64 +180,6 @@ class DbImpl : public Db {
  private:
   td::KeyValueAsync<td::BufferSlice, td::BufferSlice> writer_;
   std::unique_ptr<td::KeyValueReader> reader_;
-};
-
-class BlockSyncObserver : public td::actor::SpawnsWith<Bus>, public td::actor::ConnectsTo<Bus> {
- public:
-  TON_RUNTIME_DEFINE_EVENT_HANDLER();
-
-  static bool should_be_spawned(const Bus& bus) {
-    return !bus.is_validator() && !bus.is_collator && bus.config.enable_block_sync();
-  }
-
-  template <>
-  void handle(BusHandle, std::shared_ptr<const StopRequested>) {
-    stop();
-  }
-
-  template <>
-  td::actor::Task<> process(BusHandle, std::shared_ptr<PrecheckCandidateBroadcast>) {
-    co_return {};
-  }
-
-  template <>
-  void handle(BusHandle bus, std::shared_ptr<const CandidateReceived> event) {
-    if (event->candidate->is_empty()) {
-      return;
-    }
-    const BlockCandidate& candidate = std::get<BlockCandidate>(event->candidate->block);
-    td::actor::send_closure(bus->manager, &ManagerFacade::cache_block_candidate, candidate.clone());
-  }
-};
-
-class CandidateBroadcastRelay : public td::actor::SpawnsWith<Bus>, public td::actor::ConnectsTo<Bus> {
- public:
-  TON_RUNTIME_DEFINE_EVENT_HANDLER();
-
-  static bool should_be_spawned(const Bus& bus) {
-    return bus.is_validator() || bus.config.observers_in_private_overlay();
-  }
-
-  template <>
-  void handle(BusHandle, std::shared_ptr<const StopRequested>) {
-    stop();
-  }
-
-  template <>
-  void handle(BusHandle bus, std::shared_ptr<const CandidateReceived> event) {
-    if (!bus->config.enable_plumtree_broadcast()) {
-      return;
-    }
-    if (event->candidate->is_empty()) {
-      return;
-    }
-
-    int mode = fullnode::FullNode::broadcast_mode_custom | fullnode::FullNode::broadcast_mode_fast_sync |
-               fullnode::FullNode::broadcast_mode_public;
-    const auto& block = std::get<BlockCandidate>(event->candidate->block);
-    td::actor::send_closure(bus->manager, &ManagerFacade::send_block_candidate_broadcast, block.id, block.data.clone(),
-                            mode);
-  }
 };
 
 class BridgeImpl final : public IValidatorGroup {
@@ -261,6 +235,7 @@ class BridgeImpl final : public IValidatorGroup {
     bus->is_collator = params_.is_collator;
     bus->all_collators = params_.all_collators;
     bus->collator_scoreboard = params_.collator_scoreboard;
+    bus->expected_start_time = params_.expected_start_time;
 
     bool found = false;
     size_t idx = 0;
@@ -300,7 +275,6 @@ class BridgeImpl final : public IValidatorGroup {
 
     bus->session_id = params_.session_id;
     bus->overlays = params_.overlays;
-    bus->adnl_sender = params_.adnl_sender;
 
     auto [stop_waiter, stop_promise] = td::actor::StartedTask<>::make_bridge();
     stop_waiter_ = std::move(stop_waiter);
@@ -312,9 +286,7 @@ class BridgeImpl final : public IValidatorGroup {
 
     BlockAccepter::register_in(runtime);
     BlockProducer::register_in(runtime);
-    runtime.register_actor<BlockSyncObserver>("BlockSyncObserver");
-    runtime.register_actor<CandidateBroadcastRelay>("CandidateBroadcastRelay");
-    BlockSyncOverlay::register_in(runtime);
+    simplex::CandidateBroadcastRelay::register_in(runtime);
     BlockValidator::register_in(runtime);
     PrivateOverlay::register_in(runtime);
     TraceCollector::register_in(runtime);
@@ -322,6 +294,7 @@ class BridgeImpl final : public IValidatorGroup {
     simplex::CollatorProducer::register_in(runtime);
     simplex::Consensus::register_in(runtime);
     simplex::Db::register_in(runtime);
+    simplex::MetricReporter::register_in(runtime);
     simplex::Pool::register_in(runtime);
     simplex::StateResolver::register_in(runtime);
 
@@ -346,9 +319,6 @@ class BridgeImpl final : public IValidatorGroup {
         auto path = db_path();
         auto S = td::RocksDb::destroy(path);
 
-        if (!params_.identity.suffix_db) {
-          path = path.substr(0, path.size() - 3);
-        }
         td::rmrf(path).ignore();
 
         if (S.is_ok()) {
@@ -363,7 +333,20 @@ class BridgeImpl final : public IValidatorGroup {
   }
 
   td::actor::Task<> resolve_state_and_start(std::vector<BlockIdExt> blocks, BlockIdExt min_mc_block_id) {
-    auto state = co_await ChainState::from_manager(manager_facade_.get(), params_.shard, blocks, min_mc_block_id);
+    td::actor::send_closure(manager_facade_, &ManagerFacadeImpl::init_min_masterchain_block_id, min_mc_block_id);
+    Ref<ChainState> state;
+    while (true) {
+      auto r_state = co_await ChainState::from_manager(manager_facade_.get(), params_.shard, blocks).wrap();
+      if (!bus_) {
+        co_return td::Status::Error("validator group already destroyed");
+      }
+      if (r_state.is_error() && r_state.error().code() == ErrorCode::timeout) {
+        LOG(WARNING) << "Failed to resolve chain state: timeout, retrying";
+        continue;
+      }
+      state = CO_TRY(std::move(r_state));
+      break;
+    }
     start_event_ = std::make_shared<Start>(state);
     bus_.publish(start_event_);
     co_return {};
@@ -384,17 +367,12 @@ class BridgeImpl final : public IValidatorGroup {
 
   std::string db_path() const {
     td::StringBuilder sb;
-    if (!params_.identity.suffix_db) {
-      sb << params_.db_root << "/consensus/consensus." << params_.shard.workchain << "." << params_.shard.shard << "."
-         << params_.validator_set->get_catchain_seqno() << "." << params_.session_id.to_hex() << "/db/";
-    } else {
-      auto hash =
-          create_hash_tl_object<tl::dbId>(params_.session_id, params_.identity.is_validator(),
-                                          params_.identity.short_id.value_or(PublicKeyHash::zero()).bits256_value(),
-                                          params_.identity.adnl_id.bits256_value());
-      sb << params_.db_root << "/consensus/" << params_.shard.workchain << "." << params_.shard.shard << "."
-         << params_.validator_set->get_catchain_seqno() << "." << hash.to_hex();
-    }
+    auto hash =
+        create_hash_tl_object<tl::dbId>(params_.session_id, params_.identity.is_validator(),
+                                        params_.identity.short_id.value_or(PublicKeyHash::zero()).bits256_value(),
+                                        params_.identity.adnl_id.bits256_value());
+    sb << params_.db_root << "/consensus/" << params_.shard.workchain << "." << params_.shard.shard << "."
+       << params_.validator_set->get_catchain_seqno() << "." << hash.to_hex();
     return sb.as_cslice().str();
   }
 };
@@ -405,7 +383,7 @@ class BridgeImpl final : public IValidatorGroup {
 td::actor::ActorOwn<IValidatorGroup> IValidatorGroup::create_bridge(td::Slice name, GroupParams params) {
   auto name_with_seqno =
       std::string(name.begin(), name.end()) + "." + std::to_string(params.validator_set->get_catchain_seqno());
-  return td::actor::create_actor<consensus::BridgeImpl>(name, name_with_seqno, std::move(params));
+  return td::actor::create_actor<consensus::BridgeImpl>(name_with_seqno, name_with_seqno, std::move(params));
 }
 
 }  // namespace ton::validator

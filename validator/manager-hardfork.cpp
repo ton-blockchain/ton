@@ -43,9 +43,9 @@ void ValidatorManagerImpl::sync_complete(td::Promise<td::Unit> promise) {
 
   std::vector<BlockIdExt> prev{block_id};
 
-  auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<BlockCandidate> R) {
+  auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<GeneratedCandidate> R) {
     if (R.is_ok()) {
-      auto v = R.move_as_ok();
+      auto v = std::move(R.ok_ref().candidate);
       LOG(ERROR) << "created block " << v.id;
       td::actor::send_closure(SelfId, &ValidatorManagerImpl::created_candidate, std::move(v));
     } else {
@@ -114,24 +114,6 @@ void ValidatorManagerImpl::get_block_proof_link(BlockHandle handle, td::Promise<
       });
 
   td::actor::send_closure(db_, &Db::get_block_proof_link, handle, std::move(P));
-}
-
-void ValidatorManagerImpl::wait_state_by_prev_blocks(BlockIdExt block_id, std::vector<BlockIdExt> prev_blocks,
-                                                     td::Promise<td::Ref<ShardState>> promise) {
-  if (prev_blocks.empty() || prev_blocks.size() > 2) {
-    promise.set_error(td::Status::Error("invalid prev blocks count for state request"));
-    return;
-  }
-
-  if (prev_blocks.size() == 1) {
-    LOG(DEBUG) << "Requesting state for single prev block " << prev_blocks[0] << " for " << block_id;
-    wait_block_state_short(prev_blocks[0], 0, td::Timestamp::in(10.0), false, std::move(promise));
-    return;
-  }
-
-  LOG(DEBUG) << "Requesting merged state for prev blocks " << prev_blocks[0] << " and " << prev_blocks[1] << " for "
-             << block_id;
-  wait_block_state_merge(prev_blocks[0], prev_blocks[1], 0, td::Timestamp::in(10.0), std::move(promise));
 }
 
 void ValidatorManagerImpl::get_key_block_proof(BlockIdExt block_id, td::Promise<td::BufferSlice> promise) {

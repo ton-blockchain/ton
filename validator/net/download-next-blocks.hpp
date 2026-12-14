@@ -31,7 +31,7 @@ namespace fullnode {
 
 class DownloadNextBlocks : public td::actor::Actor {
  public:
-  DownloadNextBlocks(BlockHandle handle, QuerySender query_sender, td::uint32 priority,
+  DownloadNextBlocks(BlockHandle handle, QuerySender query_sender,
                      td::actor::ActorId<ValidatorManagerInterface> validator_manager, td::Promise<BlockHandle> promise);
 
   void start_up() override;
@@ -39,11 +39,11 @@ class DownloadNextBlocks : public td::actor::Actor {
   td::actor::Task<> process_block(tl_object_ptr<ton_api::tonNode_DataFull> obj);
 
  private:
+  BlockHandle initial_handle_;
   BlockHandle handle_;
   BlockIdExt start_prev_id_;
 
   QuerySender query_sender_;
-  td::uint32 priority_;
 
   td::actor::ActorId<ValidatorManagerInterface> validator_manager_;
   td::Promise<BlockHandle> promise_;

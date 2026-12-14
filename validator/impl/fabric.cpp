@@ -50,8 +50,8 @@ td::actor::ActorOwn<LiteServerCache> create_liteserver_cache_actor(td::actor::Ac
   return td::actor::create_actor<LiteServerCacheImpl>("cache");
 }
 
-td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, td::BufferSlice data) {
-  auto res = BlockQ::create(block_id, std::move(data));
+td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, td::BufferSlice data, td::Ref<vm::Cell> root) {
+  auto res = BlockQ::create(block_id, std::move(data), std::move(root));
   if (res.is_error()) {
     return res.move_as_error();
   } else {
@@ -112,12 +112,10 @@ td::Result<td::Ref<ExtMessage>> create_ext_message(td::BufferSlice data, block::
 
 void run_accept_block_query(BlockIdExt id, td::Ref<BlockData> data, std::vector<BlockIdExt> prev,
                             td::Ref<block::ValidatorSet> validator_set, td::Ref<block::BlockSignatureSet> signatures,
-                            int block_broadcast_mode, int finality_broadcast_mode, bool send_shard_block_desc,
                             bool apply, td::actor::ActorId<ValidatorManager> manager, td::Promise<td::Unit> promise) {
   td::actor::create_actor<AcceptBlockQuery>(PSTRING() << "accept" << (signatures.is_null() ? "-nosign" : "") << id.id,
                                             id, std::move(data), prev, std::move(validator_set), std::move(signatures),
-                                            block_broadcast_mode, finality_broadcast_mode, send_shard_block_desc, apply,
-                                            manager, std::move(promise))
+                                            apply, manager, std::move(promise))
       .release();
 }
 
@@ -192,7 +190,7 @@ void run_validate_query(BlockCandidate candidate, ValidateParams params, td::act
 }
 
 void run_collate_query(CollateParams params, td::actor::ActorId<ValidatorManager> manager,
-                       td::CancellationToken cancellation_token, td::Promise<BlockCandidate> promise) {
+                       td::CancellationToken cancellation_token, td::Promise<GeneratedCandidate> promise) {
   BlockSeqno seqno = 0;
   for (auto& p : params.prev) {
     if (p.seqno() > seqno) {
