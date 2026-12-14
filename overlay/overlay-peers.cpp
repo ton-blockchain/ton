@@ -162,7 +162,7 @@ td::actor::Task<> OverlayImpl::process_pending_peer(OverlayNode node) {
       break;
     }
     auto version = std::make_pair(capabilities.ok()->version_major_, capabilities.ok()->version_minor_);
-    if (version < std::make_pair<td::int32, td::int32>(3, 3)) {
+    if (version < std::make_pair<td::int32, td::int32>(3, 4)) {
       VLOG(overlay, INFO) << this << ": dropping pending peer " << node.adnl_id_short()
                           << " - unsupported protocol version " << version.first << "." << version.second;
       break;

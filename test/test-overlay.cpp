@@ -94,7 +94,7 @@ class Callback : public ton::overlay::Overlays::Callback {
                      td::Promise<td::BufferSlice> promise) override {
     auto query = ton::fetch_tl_object<ton::ton_api::tonNode_getCapabilities>(std::move(data), true);
     if (query.is_ok()) {
-      promise.set_value(ton::create_serialize_tl_object<ton::ton_api::tonNode_capabilities>(3, 3, 0));
+      promise.set_value(ton::create_serialize_tl_object<ton::ton_api::tonNode_capabilities>(3, 4, 0));
       return;
     }
     UNREACHABLE();

@@ -208,6 +208,9 @@ Node make_node(const Config& config, const std::string& db_root, ton::PrivateKey
     td::actor::send_closure(node.keyring, &ton::keyring::Keyring::add_key, std::move(key), true, [](td::Result<>) {});
     td::actor::send_closure(node.adnl, &ton::adnl::Adnl::add_id, ton::adnl::AdnlNodeIdFull{public_key}, addr_list,
                             td::uint8(0));
+    if (config.protocol == Protocol::adnl) {
+      td::actor::send_closure(node.adnl, &ton::adnl::Adnl::enable_native_adnl_ingress, node.local_ids.back());
+    }
   }
 
   auto max_size = static_cast<td::uint64>(std::max(config.query_size, config.response_size)) + 1024;
