@@ -147,7 +147,7 @@ Compile TON binaries with emscripten
 ### TON portable binaries
 
 Linux portable binaries are wrapped into AppImages, at the same time MacOS portable binaries are statically linked executables.
-Linux and MacOS binaries are available for both x86-64 and arm64 architectures.
+GitHub releases provide portable binaries for Linux x86-64, Linux arm64, and macOS arm64.
 
 ## Running tests
 

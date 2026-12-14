@@ -74,16 +74,6 @@ jobs:
           check_artifacts: true
           skip_unpack: false
 
-      - name: Download Mac x86-64 artifacts
-        uses: dawidd6/action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
-        with:
-          workflow: build-ton-macos-15-x86-64-portable.yml
-          path: artifacts
-          workflow_conclusion: success
-          commit: ${{ steps.release_commit.outputs.sha }}
-          check_artifacts: true
-          skip_unpack: true
-
       - name: Download Mac arm64 artifacts
         uses: dawidd6/action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
         with:
@@ -93,16 +83,6 @@ jobs:
           commit: ${{ steps.release_commit.outputs.sha }}
           check_artifacts: true
           skip_unpack: true
-
-      - name: Download and unzip Mac x86-64 artifacts
-        uses: dawidd6/action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
-        with:
-          workflow: build-ton-macos-15-x86-64-portable.yml
-          path: artifacts
-          workflow_conclusion: success
-          commit: ${{ steps.release_commit.outputs.sha }}
-          check_artifacts: true
-          skip_unpack: false
 
       - name: Download and unzip arm64 artifacts
         uses: dawidd6/action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
@@ -231,89 +211,6 @@ jobs:
           file: artifacts/ton-x86-64-windows/tonlib-cli.exe
           asset_name: tonlib-cli.exe
           tag: ${{ inputs.tag }}
-
-      # mac x86-64
-
-      - name: Upload Mac x86-64 artifacts
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos.zip
-          asset_name: ton-mac-x86-64.zip
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - fift
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/fift
-          asset_name: fift-mac-x86-64
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - func
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/func
-          asset_name: func-mac-x86-64
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - tolk
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/tolk
-          asset_name: tolk-mac-x86-64
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - lite-client
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/lite-client
-          asset_name: lite-client-mac-x86-64
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - proxy-liteserver
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/proxy-liteserver
-          asset_name: proxy-liteserver-mac-x86-64
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - http-proxy
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/http-proxy
-          asset_name: http-proxy-mac-x86-64
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - tonlibjson
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/libtonlibjson.dylib
-          asset_name: tonlibjson-mac-x86-64.dylib
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - libemulator
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/libemulator.dylib
-          asset_name: libemulator-mac-x86-64.dylib
-          tag: ${{ inputs.tag }}
-
-      - name: Upload Mac x86-64 single artifact - tonlib-cli
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/tonlib-cli
-          asset_name: tonlib-cli-mac-x86-64
-          tag: ${{ inputs.tag }}
-
 
       # mac arm64
 
