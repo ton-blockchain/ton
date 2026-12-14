@@ -36,6 +36,12 @@ class AdnlSenderEx : public AdnlSenderInterface {
 
   virtual void add_id(AdnlNodeIdShort local_id) = 0;
 
+  // A hint for screening candidates. Transports may fall back to a locally known dial address.
+  virtual void get_known_peer_ip_str(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id,
+                                     td::Promise<td::string> promise) {
+    get_conn_ip_str(local_id, peer_id, std::move(promise));
+  }
+
   // MTU for incoming messages in peer pair (local_id, peer_id) is max of:
   // - default mtu
   // - local id mtu of local_id
