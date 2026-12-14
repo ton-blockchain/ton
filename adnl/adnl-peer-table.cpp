@@ -62,6 +62,11 @@ void AdnlPeerTableImpl::receive_packet(td::IPAddress addr, AdnlCategoryMask cat_
 
   auto it = local_ids_.find(dst);
   if (it != local_ids_.end()) {
+    if (!native_adnl_ingress_ids_.contains(dst)) {
+      record_transport_dropped(metrics::Direction::in, metrics::Reason::invalid);
+      VLOG(adnl, DEBUG) << this << ": dropping IN message [?->" << dst << "]: native ADNL ingress is disabled";
+      return;
+    }
     if (!cat_mask.test(it->second.cat)) {
       record_transport_dropped(metrics::Direction::in, metrics::Reason::invalid);
       VLOG(adnl, WARNING) << this << ": dropping IN message [?->" << dst << "]: category mismatch";
@@ -315,6 +320,10 @@ void AdnlPeerTableImpl::del_id(AdnlNodeIdShort id, td::Promise<td::Unit> promise
     }
   }
   promise.set_value(td::Unit());
+}
+
+void AdnlPeerTableImpl::enable_native_adnl_ingress(AdnlNodeIdShort id) {
+  native_adnl_ingress_ids_.insert(id);
 }
 
 void AdnlPeerTableImpl::subscribe(AdnlNodeIdShort dst, std::string prefix, std::unique_ptr<Callback> callback) {

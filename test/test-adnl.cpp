@@ -163,6 +163,8 @@ int main() {
                             static_cast<td::uint8>(0));
     td::actor::send_closure(adnl, &ton::adnl::Adnl::add_id, ton::adnl::AdnlNodeIdFull{pub2}, addr,
                             static_cast<td::uint8>(0));
+    td::actor::send_closure(adnl, &ton::adnl::Adnl::enable_native_adnl_ingress, src);
+    td::actor::send_closure(adnl, &ton::adnl::Adnl::enable_native_adnl_ingress, dst);
 
     td::actor::send_closure(adnl, &ton::adnl::Adnl::add_peer, src, ton::adnl::AdnlNodeIdFull{pub2}, addr);
 

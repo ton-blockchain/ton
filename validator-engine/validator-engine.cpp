@@ -4163,8 +4163,8 @@ void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_checkDhtS
     return;
   }
 
-  if (config_.adnl_ids.count(ton::PublicKeyHash{query.id_}) == 0) {
-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "no dht config")));
+  if (config_.dht_ids.count(ton::PublicKeyHash{query.id_}) == 0) {
+    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "unknown dht identity")));
     return;
   }
 

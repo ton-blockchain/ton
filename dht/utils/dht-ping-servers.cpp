@@ -95,6 +95,7 @@ class AdnlNode : public td::actor::Actor {
     addr_list.set_reinit_date(ton::adnl::Adnl::adnl_start_time());
     td::actor::send_closure(adnl_, &ton::adnl::Adnl::add_id, local_id_full, std::move(addr_list), (td::uint8)0);
     local_id_ = local_id_full.compute_short_id();
+    td::actor::send_closure(adnl_, &ton::adnl::Adnl::enable_native_adnl_ingress, local_id_);
 
     auto r_dht = get_dht_config();
     if (r_dht.is_error()) {
