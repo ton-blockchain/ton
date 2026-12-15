@@ -1271,29 +1271,6 @@ class GetShardOutQueueSizeQuery : public Query {
   ton::ShardIdFull dest_ = ton::ShardIdFull{ton::workchainInvalid};
 };
 
-class SetExtMessagesBroadcastDisabledQuery : public Query {
- public:
-  SetExtMessagesBroadcastDisabledQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)
-      : Query(console, std::move(tokenizer)) {
-  }
-  td::Status run() override;
-  td::Status send() override;
-  td::Status receive(td::BufferSlice data) override;
-  static std::string get_name() {
-    return "set-ext-messages-broadcast-disabled";
-  }
-  static std::string get_help() {
-    return "set-ext-messages-broadcast-disabled <value>\tdisable broadcasting and rebroadcasting ext messages; value "
-           "is 0 or 1.";
-  }
-  std::string name() const override {
-    return get_name();
-  }
-
- private:
-  bool value;
-};
-
 class AddCustomOverlayQuery : public Query {
  public:
   AddCustomOverlayQuery(td::actor::ActorId<ValidatorEngineConsole> console, Tokenizer tokenizer)

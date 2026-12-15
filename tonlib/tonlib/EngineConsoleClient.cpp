@@ -57,7 +57,6 @@ bool is_engine_console_query(const ton::tl_object_ptr<ton::ton_api::Function>& f
     case ton::ton_api::engine_validator_setCollatorOptionsJson::ID:
     case ton::ton_api::engine_validator_setCollatorsList::ID:
     case ton::ton_api::engine_validator_setConsensusNoncriticalParamsOverrides::ID:
-    case ton::ton_api::engine_validator_setExtMessagesBroadcastDisabled::ID:
     case ton::ton_api::engine_validator_setShardBlockVerifierConfig::ID:
     case ton::ton_api::engine_validator_setStateSerializerEnabled::ID:
     case ton::ton_api::engine_validator_setVerbosity::ID:

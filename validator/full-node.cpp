@@ -223,21 +223,6 @@ void FullNodeImpl::update_adnl_id(adnl::AdnlNodeIdShort adnl_id, td::Promise<td:
   }
 }
 
-void FullNodeImpl::set_config(FullNodeConfig config) {
-  opts_.config_ = config;
-  for (auto &s : shards_) {
-    if (!s.second.actor.empty()) {
-      td::actor::send_closure(s.second.actor, &FullNodeShard::set_config, config);
-    }
-  }
-  for (auto &overlay : custom_overlays_) {
-    for (auto &actor : overlay.second.actors_) {
-      td::actor::send_closure(actor.second, &FullNodeCustomOverlay::set_config, config);
-    }
-  }
-  protected_overlays_.set_config(std::move(config));
-}
-
 void FullNodeImpl::add_custom_overlay(CustomOverlayParams params, td::Promise<td::Unit> promise) {
   if (params.nodes_.empty()) {
     promise.set_error(td::Status::Error("list of nodes is empty"));
@@ -504,13 +489,11 @@ td::actor::Task<> FullNodeImpl::send_ext_message(AccountIdPrefixFull dst, td::Bu
       }
     }
   }
-  if (!opts_.config_.ext_messages_broadcast_disabled_) {
-    auto protected_overlay = protected_overlays_.choose_overlay(dst.as_leaf_shard()).first;
-    if (!protected_overlay.empty()) {
-      td::actor::send_closure(protected_overlay, &FullNodeProtectedOverlay::send_external_message, data.clone());
-    }
+  auto protected_overlay = protected_overlays_.choose_overlay(dst.as_leaf_shard()).first;
+  if (!protected_overlay.empty()) {
+    td::actor::send_closure(protected_overlay, &FullNodeProtectedOverlay::send_external_message, data.clone());
   }
-  if (skip_public || opts_.config_.ext_messages_broadcast_disabled_) {
+  if (skip_public) {
     co_return {};
   }
   auto shard = get_shard_overlay_actor(dst);
@@ -523,7 +506,7 @@ td::actor::Task<> FullNodeImpl::send_ext_message(AccountIdPrefixFull dst, td::Bu
 }
 
 void FullNodeImpl::relay_external_message_to_protected_overlay(ShardIdFull shard, td::BufferSlice data) {
-  if (!opts_.public_rebroadcast_enabled_ || opts_.config_.ext_messages_broadcast_disabled_) {
+  if (!opts_.public_rebroadcast_enabled_) {
     return;
   }
   auto protected_overlay = protected_overlays_.choose_overlay(shard).first;
@@ -1369,7 +1352,6 @@ FullNodeImpl::FullNodeImpl(adnl::AdnlNodeIdShort adnl_id, FileHash zero_state_fi
     , set_transport_isolation_(std::move(set_transport_isolation))
     , started_promise_(std::move(started_promise))
     , opts_(opts)
-    , protected_overlays_(opts.config_)
     , query_handler_public_(validator_manager, make_rate_limiter(opts.rate_limit_public_))
     , query_handler_protected_(validator_manager, make_rate_limiter(opts.rate_limit_protected_))
     , query_handler_custom_(validator_manager, make_rate_limiter(opts.rate_limit_custom_)) {
@@ -1386,14 +1368,6 @@ td::actor::ActorOwn<FullNode> FullNode::create(adnl::AdnlNodeIdShort adnl_id, Fi
   return td::actor::create_actor<FullNodeImpl>("fullnode", adnl_id, zero_state_file_hash, opts, keyring, adnl, overlays,
                                                validator_manager, client, db_root, std::move(set_transport_isolation),
                                                std::move(started_promise));
-}
-
-FullNodeConfig::FullNodeConfig(const tl_object_ptr<ton_api::engine_validator_fullNodeConfig> &obj)
-    : ext_messages_broadcast_disabled_(obj->ext_messages_broadcast_disabled_) {
-}
-
-tl_object_ptr<ton_api::engine_validator_fullNodeConfig> FullNodeConfig::tl() const {
-  return create_tl_object<ton_api::engine_validator_fullNodeConfig>(ext_messages_broadcast_disabled_);
 }
 
 bool CustomOverlayParams::send_shard(const ShardIdFull &shard) const {

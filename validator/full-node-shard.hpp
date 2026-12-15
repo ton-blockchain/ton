@@ -82,10 +82,6 @@ class FullNodeShardImpl : public FullNodeShard {
   void update_adnl_id(adnl::AdnlNodeIdShort adnl_id, td::Promise<td::Unit> promise) override;
   void set_active(bool active) override;
 
-  void set_config(FullNodeConfig config) override {
-    opts_.config_ = config;
-  }
-
   void receive_query(adnl::AdnlNodeIdShort src, td::BufferSlice query, td::Promise<td::BufferSlice> promise);
   void receive_message(adnl::AdnlNodeIdShort src, td::BufferSlice data);
 

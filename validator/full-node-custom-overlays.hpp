@@ -45,10 +45,6 @@ class FullNodeCustomOverlay : public td::actor::Actor {
   void send_block_candidate(BlockIdExt block_id, CatchainSeqno cc_seqno, td::uint32 validator_set_hash,
                             td::BufferSlice data);
 
-  void set_config(FullNodeConfig config) {
-    opts_.config_ = std::move(config);
-  }
-
   td::actor::Task<QuerySender> get_query_sender();
 
   void start_up() override;

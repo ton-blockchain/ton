@@ -119,7 +119,7 @@ void FullNodeCustomOverlay::receive_query(adnl::AdnlNodeIdShort src, td::BufferS
 }
 
 void FullNodeCustomOverlay::send_external_message(td::BufferSlice data) {
-  if (!inited_ || opts_.config_.ext_messages_broadcast_disabled_) {
+  if (!inited_) {
     return;
   }
   VLOG(full_node, DEBUG) << "Sending external message to custom overlay \"" << name_ << "\"";

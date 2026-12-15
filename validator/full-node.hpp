@@ -75,7 +75,6 @@ class FullNodeImpl : public FullNode {
                                         td::Promise<td::Unit> promise) override;
 
   void update_adnl_id(adnl::AdnlNodeIdShort adnl_id, td::Promise<td::Unit> promise) override;
-  void set_config(FullNodeConfig config) override;
 
   void add_custom_overlay(CustomOverlayParams params, td::Promise<td::Unit> promise) override;
   void del_custom_overlay(std::string name, td::Promise<td::Unit> promise) override;

@@ -41,17 +41,7 @@ namespace validator {
 
 namespace fullnode {
 
-struct FullNodeConfig {
-  FullNodeConfig() = default;
-  FullNodeConfig(const tl_object_ptr<ton_api::engine_validator_fullNodeConfig>& obj);
-  tl_object_ptr<ton_api::engine_validator_fullNodeConfig> tl() const;
-  bool operator==(const FullNodeConfig& rhs) const = default;
-
-  bool ext_messages_broadcast_disabled_ = false;
-};
-
 struct FullNodeOptions {
-  FullNodeConfig config_;
   double public_broadcast_speed_multiplier_ = 1.0;
   double private_broadcast_speed_multiplier_ = 1.0;
   double protected_broadcast_speed_multiplier_ = 1.0;
@@ -145,7 +135,6 @@ class FullNode : public td::actor::Actor {
                                                 td::Promise<td::Unit> promise) = 0;
 
   virtual void update_adnl_id(adnl::AdnlNodeIdShort adnl_id, td::Promise<td::Unit> promise) = 0;
-  virtual void set_config(FullNodeConfig config) = 0;
 
   virtual void add_custom_overlay(CustomOverlayParams params, td::Promise<td::Unit> promise) = 0;
   virtual void del_custom_overlay(std::string name, td::Promise<td::Unit> promise) = 0;

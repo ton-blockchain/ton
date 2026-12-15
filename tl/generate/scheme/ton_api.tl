@@ -567,7 +567,6 @@ engine.gc ids:(vector int256) = engine.Gc;
 engine.dht.config dht:(vector engine.dht) gc:engine.gc = engine.dht.Config;
 engine.validator.fullNodeMaster port:int adnl:int256 = engine.validator.FullNodeMaster;
 engine.validator.fullNodeSlave ip:int port:int adnl:PublicKey = engine.validator.FullNodeSlave;
-engine.validator.fullNodeConfig ext_messages_broadcast_disabled:Bool = engine.validator.FullNodeConfig;
 engine.validator.collatorNodeWhitelist enabled:Bool adnl_ids:(vector int256) = engine.validator.CollatorNodeWhitelist;
 engine.validator.extMessagePoolConfig max_mempool_messages:int
     num_regular_checkers:int num_priority_checkers:int max_admission_waiters:int
@@ -581,7 +580,6 @@ engine.validator.config addrs:(vector engine.Addr) adnl:(vector engine.adnl)
         validators:(vector engine.validator) collators:(vector int256)
         fullnode:int256 fullnodeslaves:(vector engine.validator.fullNodeSlave)
         fullnodemasters:(vector engine.validator.fullNodeMaster)
-        fullnodeconfig:engine.validator.fullNodeConfig
         extraconfig:engine.validator.extraConfig
         liteservers:(vector engine.liteServer) control:(vector engine.controlInterface)
         shards_to_monitor:(vector tonNode.shardId)
@@ -737,7 +735,6 @@ engine.validator.importShardOverlayCertificate workchain:int shard:long signed_k
 
 engine.validator.getPerfTimerStats name:string = engine.validator.PerfTimerStats;
 engine.validator.getShardOutQueueSize flags:# block_id:tonNode.blockId dest_wc:flags.0?int dest_shard:flags.0?long = engine.validator.ShardOutQueueSize;
-engine.validator.setExtMessagesBroadcastDisabled disabled:Bool = engine.validator.Success;
 
 engine.validator.addCustomOverlay overlay:engine.validator.customOverlay = engine.validator.Success;
 engine.validator.delCustomOverlay name:string = engine.validator.Success;

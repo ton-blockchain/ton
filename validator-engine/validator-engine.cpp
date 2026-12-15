@@ -173,9 +173,6 @@ Config::Config(ton::ton_api::engine_validator_config config) {
     config_add_full_node_master(s->port_, ton::PublicKeyHash{s->adnl_}).ensure();
   }
 
-  if (config.fullnodeconfig_) {
-    full_node_config = ton::validator::fullnode::FullNodeConfig(config.fullnodeconfig_);
-  }
   if (config.extraconfig_) {
     state_serializer_enabled = config.extraconfig_->state_serializer_enabled_;
     if (config.extraconfig_->collator_node_whitelist_) {
@@ -265,11 +262,6 @@ ton::tl_object_ptr<ton::ton_api::engine_validator_config> Config::tl() const {
         ton::create_tl_object<ton::ton_api::engine_validator_fullNodeMaster>(x.first, x.second.tl()));
   }
 
-  ton::tl_object_ptr<ton::ton_api::engine_validator_fullNodeConfig> full_node_config_obj = {};
-  if (full_node_config != ton::validator::fullnode::FullNodeConfig()) {
-    full_node_config_obj = full_node_config.tl();
-  }
-
   ton::tl_object_ptr<ton::ton_api::engine_validator_collatorNodeWhitelist> collator_node_whitelist_obj = {};
   if (collator_node_whitelist_enabled || !collator_node_whitelist.empty()) {
     collator_node_whitelist_obj = ton::create_tl_object<ton::ton_api::engine_validator_collatorNodeWhitelist>();
@@ -323,9 +315,8 @@ ton::tl_object_ptr<ton::ton_api::engine_validator_config> Config::tl() const {
 
   return ton::create_tl_object<ton::ton_api::engine_validator_config>(
       std::move(addrs_vec), std::move(adnl_vec), std::move(dht_vec), std::move(val_vec), std::move(col_vec),
-      full_node.tl(), std::move(full_node_slaves_vec), std::move(full_node_masters_vec),
-      std::move(full_node_config_obj), std::move(extra_config_obj), std::move(liteserver_vec), std::move(control_vec),
-      std::move(shards_vec), std::move(gc_vec));
+      full_node.tl(), std::move(full_node_slaves_vec), std::move(full_node_masters_vec), std::move(extra_config_obj),
+      std::move(liteserver_vec), std::move(control_vec), std::move(shards_vec), std::move(gc_vec));
 }
 
 td::Result<bool> Config::config_add_network_addr(td::IPAddress in_ip, td::IPAddress out_ip,
@@ -2347,13 +2338,11 @@ void ValidatorEngine::start_full_node() {
       R.ensure();
       td::actor::send_closure(SelfId, &ValidatorEngine::started_full_node);
     });
-    ton::validator::fullnode::FullNodeOptions full_node_options = full_node_options_;
-    full_node_options.config_ = config_.full_node_config;
     auto transport_callback = [self = actor_id(this)](bool isolated, std::set<td::uint32> allowed_ips) {
       td::actor::send_closure(self, &ValidatorEngine::set_transport_isolation, isolated, std::move(allowed_ips));
     };
     full_node_ = ton::validator::fullnode::FullNode::create(
-        full_node_id_, validator_options_->zero_block_id().file_hash, full_node_options, keyring_.get(), adnl_.get(),
+        full_node_id_, validator_options_->zero_block_id().file_hash, full_node_options_, keyring_.get(), adnl_.get(),
         overlay_manager_.get(), validator_manager_.get(), full_node_client_.get(), db_root_,
         std::move(transport_callback), std::move(P));
     td::actor::send_closure(exporter_.get(), &ton::PrometheusExporter::add<ton::validator::fullnode::FullNode>,
@@ -4563,33 +4552,6 @@ void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_getShardO
               }
             });
       });
-}
-
-void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_setExtMessagesBroadcastDisabled &query,
-                                        td::BufferSlice data, ton::PublicKeyHash src, td::uint32 perm,
-                                        td::Promise<td::BufferSlice> promise) {
-  if (!(perm & ValidatorEnginePermissions::vep_modify)) {
-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::error, "not authorized")));
-    return;
-  }
-  if (!started_) {
-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "not started")));
-    return;
-  }
-
-  if (config_.full_node_config.ext_messages_broadcast_disabled_ == query.disabled_) {
-    promise.set_value(ton::create_serialize_tl_object<ton::ton_api::engine_validator_success>());
-    return;
-  }
-  config_.full_node_config.ext_messages_broadcast_disabled_ = query.disabled_;
-  td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::set_config, config_.full_node_config);
-  write_config([promise = std::move(promise)](td::Result<> R) mutable {
-    if (R.is_error()) {
-      promise.set_value(create_control_query_error(R.move_as_error()));
-    } else {
-      promise.set_value(ton::create_serialize_tl_object<ton::ton_api::engine_validator_success>());
-    }
-  });
 }
 
 void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_addCustomOverlay &query, td::BufferSlice data,
