@@ -799,6 +799,8 @@ double FullNodeProtectedOverlays::update_overlays(
     }
   }
 
+  // A collator can use a different ADNL identity for its protected overlays.
+  local_transport_ids_ = local_collator_adnl_ids;
   for (adnl::AdnlNodeIdShort local_id : my_adnl_ids) {
     bool is_validator = std::binary_search(current_validators_adnl_.begin(), current_validators_adnl_.end(), local_id);
     bool is_authorized = authorized_nodes_.contains(local_id);
@@ -806,6 +808,7 @@ double FullNodeProtectedOverlays::update_overlays(
       id_to_overlays_.erase(local_id);
       continue;
     }
+    local_transport_ids_.insert(local_id);
     if (is_authorized) {
       authority_until = std::max<double>(authority_until, state->get_unix_time() + 3600 * 12);
     }

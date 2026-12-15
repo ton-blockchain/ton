@@ -123,6 +123,11 @@ void DhtMemberImpl::start_up() {
   }
 }
 
+void DhtMemberImpl::set_enabled(bool enabled) {
+  enabled_ = enabled;
+  alarm_timestamp() = enabled_ ? td::Timestamp::now() : td::Timestamp::never();
+}
+
 void DhtMemberImpl::tear_down() {
   std::vector<td::int32> methods = {ton_api::dht_getSignedAddressList::ID,
                                     ton_api::dht_findNode::ID,
@@ -361,6 +366,10 @@ void DhtMemberImpl::process_query(adnl::AdnlNodeIdShort src, ton_api::dht_reques
 
 void DhtMemberImpl::receive_query(adnl::AdnlNodeIdShort src, td::BufferSlice data,
                                   td::Promise<td::BufferSlice> promise) {
+  if (!enabled_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "DHT is disabled"));
+    return;
+  }
   if (client_only_) {
     promise.set_error(td::Status::Error("client mode"));
     return;
@@ -460,6 +469,10 @@ void DhtMemberImpl::receive_message(adnl::AdnlNodeIdShort src, td::BufferSlice d
 }
 
 void DhtMemberImpl::set_value(DhtValue value, td::Promise<td::Unit> promise) {
+  if (!enabled_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "DHT is disabled"));
+    return;
+  }
   auto S = value.check();
   if (S.is_error()) {
     promise.set_error(std::move(S));
@@ -472,6 +485,10 @@ void DhtMemberImpl::set_value(DhtValue value, td::Promise<td::Unit> promise) {
 }
 
 void DhtMemberImpl::get_value_in(DhtKeyId key, td::Promise<DhtValue> result) {
+  if (!enabled_) {
+    result.set_error(td::Status::Error(ErrorCode::notready, "DHT is disabled"));
+    return;
+  }
   auto P = td::PromiseCreator::lambda([key, promise = std::move(result), SelfId = actor_id(this), print_id = print_id(),
                                        adnl = adnl_, list = get_nearest_nodes(key, k_ * 2), k = k_, a = a_,
                                        network_id = network_id_, id = id_,
@@ -487,6 +504,10 @@ void DhtMemberImpl::get_value_in(DhtKeyId key, td::Promise<DhtValue> result) {
 }
 
 void DhtMemberImpl::get_value_many(DhtKey key, std::function<void(DhtValue)> callback, td::Promise<td::Unit> promise) {
+  if (!enabled_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "DHT is disabled"));
+    return;
+  }
   DhtKeyId key_id = key.compute_key_id();
   auto P = td::PromiseCreator::lambda(
       [key = key_id, callback = std::move(callback), promise = std::move(promise), SelfId = actor_id(this),
@@ -502,6 +523,10 @@ void DhtMemberImpl::get_value_many(DhtKey key, std::function<void(DhtValue)> cal
 }
 
 void DhtMemberImpl::register_reverse_connection(adnl::AdnlNodeIdFull client, td::Promise<td::Unit> promise) {
+  if (!enabled_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "DHT is disabled"));
+    return;
+  }
   auto client_short = client.compute_short_id();
   td::uint32 ttl = (td::uint32)td::Clocks::system() + 300;
   our_reverse_connections_.insert(client_short);
@@ -528,6 +553,10 @@ void DhtMemberImpl::register_reverse_connection(adnl::AdnlNodeIdFull client, td:
 
 void DhtMemberImpl::request_reverse_ping(adnl::AdnlNode target, adnl::AdnlNodeIdShort client,
                                          td::Promise<td::Unit> promise) {
+  if (!enabled_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "DHT is disabled"));
+    return;
+  }
   auto pubkey_hash = target.compute_short_id().pubkey_hash();
   td::BufferSlice to_sign = serialize_tl_object(target.tl(), true);
   td::actor::send_closure(keyring_, &keyring::Keyring::sign_message, pubkey_hash, std::move(to_sign),
@@ -542,6 +571,10 @@ void DhtMemberImpl::request_reverse_ping(adnl::AdnlNode target, adnl::AdnlNodeId
 
 void DhtMemberImpl::request_reverse_ping_cont(adnl::AdnlNode target, td::BufferSlice signature,
                                               adnl::AdnlNodeIdShort client, td::Promise<td::Unit> promise) {
+  if (!enabled_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "DHT is disabled"));
+    return;
+  }
   auto it = reverse_connections_.find(client);
   if (it != reverse_connections_.end() && !it->second.ttl_.is_in_past()) {
     td::actor::send_closure(adnl_, &adnl::Adnl::send_message, id_, it->second.dht_node_,

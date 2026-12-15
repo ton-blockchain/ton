@@ -103,6 +103,7 @@ class DhtMemberImpl : public DhtMember {
   td::actor::ActorId<adnl::Adnl> adnl_;
 
   bool client_only_{false};
+  bool enabled_{true};
 
   td::uint64 ping_queries_{0};
   td::uint64 find_node_queries_{0};
@@ -160,6 +161,7 @@ class DhtMemberImpl : public DhtMember {
   adnl::AdnlNodeIdShort get_id() const override {
     return id_;
   }
+  void set_enabled(bool enabled) override;
 
   void receive_ping(DhtKeyId id, DhtNode result) override;
 
@@ -182,8 +184,10 @@ class DhtMemberImpl : public DhtMember {
   void get_value_many(DhtKey key, std::function<void(DhtValue)> callback, td::Promise<td::Unit> promise) override;
 
   void alarm() override {
-    alarm_timestamp() = td::Timestamp::in(1.0);
-    check();
+    if (enabled_) {
+      alarm_timestamp() = td::Timestamp::in(1.0);
+      check();
+    }
   }
   void start_up() override;
   void tear_down() override;

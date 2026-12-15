@@ -68,27 +68,6 @@ class QuicSender::ServerCallback final : public QuicServer::Callback {
   td::actor::ActorId<QuicServer> server_;
 };
 
-td::Result<td::IPAddress> QuicSender::get_ip_address(const adnl::AdnlNode &node) {
-  const adnl::AdnlAddressList &addr_list = node.addr_list();
-  if (!addr_list.quic_addrs().empty()) {
-    td::IPAddress ip = addr_list.quic_addrs()[0];
-    LOG(DEBUG) << "Quic addr of " << node.compute_short_id() << " is " << ip.get_ip_str() << ":" << ip.get_port();
-    return ip;
-  }
-  for (const auto &addr : addr_list.adnl_addrs()) {
-    auto r_ip = addr->to_ip_address();
-    if (r_ip.is_ok() && r_ip.ok().get_port() != 0) {
-      td::IPAddress ip = r_ip.move_as_ok();
-      ip.set_port((ip.get_port() + NODE_PORT_OFFSET) % 65536);
-      LOG(DEBUG) << "Quic addr of " << node.compute_short_id() << " is " << ip.get_ip_str() << ":" << ip.get_port()
-                 << " (computed from adnl addr)";
-      return ip;
-    }
-  }
-  LOG(DEBUG) << "No quic addr for " << node.compute_short_id();
-  return td::Status::Error("no valid ip address");
-}
-
 QuicSender::QuicSender(td::actor::ActorId<adnl::AdnlPeerTable> adnl, td::actor::ActorId<keyring::Keyring> keyring,
                        QuicServer::Options options, FloodLimits flood_limits)
     : AdnlSenderEx(/* default_mtu = */ 2048)
@@ -135,9 +114,19 @@ void QuicSender::get_conn_ip_str(adnl::AdnlNodeIdShort l_id, adnl::AdnlNodeIdSho
 }
 
 void QuicSender::set_quic_options(QuicServer::Options options) {
-  server_options_ = options;
+  options.ip_allowlist_enabled = server_options_.ip_allowlist_enabled;
+  options.ip_allowlist = std::move(server_options_.ip_allowlist);
+  server_options_ = std::move(options);
   server_options_.outbound_max_peer_streams_bidi = 0;  // see constructor
   server_options_.outbound_max_peer_streams_uni = 0;
+}
+
+void QuicSender::set_transport_isolation(bool isolated, QuicServer::IpAllowlist ips) {
+  server_options_.ip_allowlist_enabled = isolated;
+  server_options_.ip_allowlist = std::move(ips);
+  for (auto &[_, server] : servers_by_port_) {
+    td::actor::send_closure(server, &QuicServer::set_ip_allowlist, isolated, server_options_.ip_allowlist);
+  }
 }
 
 void QuicSender::set_reserved_only(bool reserved_only) {
@@ -336,7 +325,7 @@ td::actor::Task<td::BufferSlice> QuicSender::send_query_coro_inner(std::shared_p
 
 td::actor::Task<> QuicSender::add_local_id_coro(adnl::AdnlNodeIdShort local_id) {
   adnl::AdnlNode node = co_await td::actor::ask(adnl_, &adnl::Adnl::get_self_node, local_id);
-  auto port = (co_await get_ip_address(node)).get_port();
+  auto port = (co_await node.addr_list().get_quic_address()).get_port();
   auto priv_key = co_await td::actor::ask(keyring_, &keyring::Keyring::export_private_key, local_id.pubkey_hash());
   auto ed25519_key = co_await priv_key.export_as_ed25519();
   local_keys_.emplace(local_id, td::Ed25519::PrivateKey(ed25519_key.as_octet_string()));
@@ -479,9 +468,25 @@ td::actor::Task<td::Unit> QuicSender::init_connection(AdnlPath path, std::shared
 }
 
 td::actor::Task<td::Unit> QuicSender::init_connection_inner(AdnlPath path, std::shared_ptr<Connection> conn) {
-  auto node = co_await ask(adnl_, &adnl::Adnl::get_peer_node, path.first, path.second).trace("get_peer_node");
-
-  auto peer_addr = co_await get_ip_address(node);
+  bool registry_only;
+  td::Result<adnl::AdnlNode> node;
+  // Retry if isolation changed while the lookup was in flight.
+  do {
+    registry_only = server_options_.ip_allowlist_enabled;
+    if (registry_only) {
+      node = co_await ask(adnl_, &adnl::AdnlPeerTable::get_registry_peer, path.first, path.second).wrap();
+    } else {
+      node = co_await ask(adnl_, &adnl::Adnl::get_peer_node, path.first, path.second).wrap();
+    }
+  } while (registry_only != server_options_.ip_allowlist_enabled);
+  if (node.is_error()) {
+    co_return node.move_as_error_prefix("QUIC peer lookup: ");
+  }
+  auto endpoint = node.ok().addr_list().get_quic_address();
+  if (registry_only && (endpoint.is_error() || !adnl::AdnlAddressList::is_valid_ipv4_endpoint(endpoint.ok()))) {
+    co_return td::Status::Error(ErrorCode::notready, "peer has no registry QUIC endpoint");
+  }
+  auto peer_addr = co_await std::move(endpoint);
   auto peer_host = peer_addr.get_ip_host();
   auto peer_port = peer_addr.get_port();
 

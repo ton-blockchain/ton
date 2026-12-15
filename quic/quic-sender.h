@@ -36,6 +36,7 @@ class QuicSender : public adnl::AdnlSenderEx {
                        td::Promise<td::string> promise) override;
 
   void set_quic_options(QuicServer::Options options);
+  void set_transport_isolation(bool isolated, QuicServer::IpAllowlist ips);
   // Emergency lever: shed all untrusted connections and refuse new ones; trusted peers keep working.
   void set_reserved_only(bool reserved_only);
   void add_id(adnl::AdnlNodeIdShort local_id) override;
@@ -97,8 +98,6 @@ class QuicSender : public adnl::AdnlSenderEx {
     ~Connection();
   };
   class ServerCallback;
-
-  static constexpr int NODE_PORT_OFFSET = 1000;
 
   td::actor::ActorId<adnl::AdnlPeerTable> adnl_;
   td::actor::ActorId<keyring::Keyring> keyring_;
@@ -182,8 +181,6 @@ class QuicSender : public adnl::AdnlSenderEx {
   void record_message_confirmation(Connection& connection, QuicStreamID stream_id, bool ok);
 
   Trust peer_trust(const AdnlPath& path);
-
-  static td::Result<td::IPAddress> get_ip_address(const adnl::AdnlNode& node);
 };
 
 }  // namespace ton::quic

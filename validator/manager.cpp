@@ -2001,6 +2001,9 @@ void ValidatorManagerImpl::init_last_masterchain_state(td::Ref<MasterchainState>
     return;
   }
   last_masterchain_state_ = std::move(state);
+  // Shard downloads can need registry peers before the first regular masterchain update.
+  td::actor::send_closure(validator_registry_watcher_, &ValidatorRegistryWatcher::init_addresses,
+                          last_masterchain_state_);
   update_shard_overlays();
 }
 

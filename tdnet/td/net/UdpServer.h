@@ -37,6 +37,8 @@ class UdpServer : public td::actor::Actor {
    public:
     virtual ~Callback() = default;
     virtual void on_udp_message(td::UdpMessage udp_message) = 0;
+    virtual void on_udp_socket_closed() {
+    }
   };
   virtual void send(td::UdpMessage &&message) = 0;
   virtual td::actor::Task<UdpServerStats> collect() = 0;

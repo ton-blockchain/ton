@@ -158,6 +158,7 @@ class ValidatorEngine : public td::actor::Actor {
   td::actor::ActorOwn<ton::adnl::Adnl> adnl_;
   td::actor::ActorOwn<ton::quic::QuicSender> quic_;
   std::map<ton::PublicKeyHash, td::actor::ActorOwn<ton::dht::Dht>> dht_nodes_;
+  bool transport_isolated_ = false;
   ton::PublicKeyHash default_dht_node_ = ton::PublicKeyHash::zero();
   td::actor::ActorOwn<ton::overlay::Overlays> overlay_manager_;
   td::actor::ActorOwn<ton::validator::ValidatorManagerInterface> validator_manager_;
@@ -462,6 +463,7 @@ class ValidatorEngine : public td::actor::Actor {
   void started_dht();
 
   void start_quic();
+  void set_transport_isolation(bool isolated, std::set<td::uint32> allowed_ips);
   void started_quic();
 
   void start_overlays();

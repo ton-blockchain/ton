@@ -18,12 +18,13 @@
 */
 #pragma once
 
+#include <functional>
+#include <set>
 #include <utility>
 #include <vector>
 
 #include "adnl/adnl-ext-client.h"
 #include "adnl/adnl.h"
-#include "dht/dht.h"
 #include "overlay/overlays.h"
 #include "td/actor/actor.h"
 #include "td/utils/logging.h"
@@ -132,8 +133,6 @@ class FullNode : public td::actor::Actor {
  public:
   virtual ~FullNode() = default;
 
-  virtual void update_dht_node(td::actor::ActorId<dht::Dht> dht) = 0;
-
   virtual void add_permanent_key(PublicKeyHash key, td::Promise<td::Unit> promise) = 0;
   virtual void del_permanent_key(PublicKeyHash key, td::Promise<td::Unit> promise) = 0;
   virtual void add_collator_adnl_id(adnl::AdnlNodeIdShort id) = 0;
@@ -186,12 +185,15 @@ class FullNode : public td::actor::Actor {
   static constexpr td::uint32 PROTO_VERSION_MAJOR = 3;
   static constexpr td::uint32 PROTO_VERSION_MINOR = 5;
 
+  using TransportCallback = std::function<void(bool isolated, std::set<td::uint32> allowed_ips)>;
+
   static td::actor::ActorOwn<FullNode> create(adnl::AdnlNodeIdShort adnl_id, FileHash zero_state_file_hash,
                                               FullNodeOptions opts, td::actor::ActorId<keyring::Keyring> keyring,
-                                              td::actor::ActorId<adnl::Adnl> adnl, td::actor::ActorId<dht::Dht> dht,
+                                              td::actor::ActorId<adnl::Adnl> adnl,
                                               td::actor::ActorId<overlay::Overlays> overlays,
                                               td::actor::ActorId<ValidatorManagerInterface> validator_manager,
                                               td::actor::ActorId<adnl::AdnlExtClient> client, std::string db_root,
+                                              TransportCallback set_transport_isolation,
                                               td::Promise<td::Unit> started_promise);
 };
 

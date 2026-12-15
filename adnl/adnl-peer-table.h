@@ -105,6 +105,7 @@ class AdnlPeerTable : public Adnl {
   virtual void unregister_channel(AdnlChannelIdShort id) = 0;
 
   virtual td::Result<AdnlNode> get_static_node(AdnlNodeIdShort id) = 0;
+  virtual td::Result<AdnlNode> get_registry_peer(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id) = 0;
 
   virtual void write_new_addr_list_to_db(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, AdnlDbItem node,
                                          td::Promise<td::Unit> promise) = 0;

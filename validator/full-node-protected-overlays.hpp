@@ -154,6 +154,9 @@ class FullNodeProtectedOverlays {
   td::actor::ActorId<FullNodeProtectedOverlay> get_masterchain_overlay_for(adnl::AdnlNodeIdShort adnl_id);
   void send_plumtree_stats(td::actor::ActorId<FullNodeProtectedOverlay> collector, std::size_t overlays_limit) const;
   void set_config(FullNodeConfig config);
+  const std::set<adnl::AdnlNodeIdShort>& local_transport_ids() const {
+    return local_transport_ids_;
+  }
   double update_overlays(td::Ref<MasterchainState> state, const std::set<PublicKeyHash>& local_keys,
                          std::set<adnl::AdnlNodeIdShort> my_adnl_ids,
                          const std::set<adnl::AdnlNodeIdShort>& local_collator_adnl_ids,
@@ -176,6 +179,7 @@ class FullNodeProtectedOverlays {
   std::vector<adnl::AdnlNodeIdShort> current_validators_adnl_;
   std::multimap<PublicKeyHash, adnl::AdnlNodeIdShort> validator_key_to_adnl_ids_;
   std::map<PublicKeyHash, UnixTime> validator_authority_until_;
+  std::set<adnl::AdnlNodeIdShort> local_transport_ids_;
 
   std::unique_ptr<ValidatorRegistryState> registry_state_ = ValidatorRegistryState::create_empty();
   std::set<adnl::AdnlNodeIdShort> authorized_nodes_;

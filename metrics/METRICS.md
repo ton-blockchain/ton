@@ -214,7 +214,7 @@ exception: the socket-read-error site is fed a synthetic message that was never 
 | `ton_adnl_transport_inbound_packets_total` | counter | — | Packets entering the peer table, counted before any routing decision. |
 | `ton_adnl_transport_decrypt_packets_total` | counter | — | Packets decrypted **by a local id** and parsed. Channel-decrypted packets bypass this — see Known gaps. |
 | `ton_adnl_transport_decrypt_bytes_total` | counter | — | On-wire size of those same packets **minus the 32-byte destination id** that prefixes them. |
-| `ton_adnl_transport_dropped_total` | counter | `direction`, `reason=invalid\|limited\|internal` | Peer-table and peer-pair drops. `in,invalid` dominates: short packets, category mismatch, unknown destination, reinit-date and seqno checks (including duplicate/replayed seqnos), bad signature, huge-message reassembly failures. `in,internal`: an unknown peer while the network manager is uninitialized, an unknown destination for a packet we nevertheless decrypted, or an uninitialized peer-pair id. `out,limited` is queue expiry, the 10 MiB queue cap, and `direct_only` messages discarded when no direct route exists. `out,invalid`: unknown source id on send. `out,internal`: building the packet failed, the channel was destroyed mid-send, an empty encryptor, or encryption failed. `in,limited` is never incremented. |
+| `ton_adnl_transport_dropped_total` | counter | `direction`, `reason` | Peer-table and peer-pair drops. `in,invalid` dominates: short packets, category mismatch, unknown destination, reinit-date and seqno checks (including duplicate/replayed seqnos), bad signature, huge-message reassembly failures. `in,internal`: an unknown peer while the network manager is uninitialized, an unknown destination for a packet we nevertheless decrypted, or an uninitialized peer-pair id. `out,limited` is queue expiry, the 10 MiB queue cap, and `direct_only` messages discarded when no direct route exists. `out,invalid`: unknown source id on send. `out,internal`: building the packet failed, the channel was destroyed mid-send, an empty encryptor, or encryption failed. `in,limited` is never incremented. |
 | `ton_adnl_transport_local_ids` | gauge | — | Local ADNL ids. |
 | `ton_adnl_transport_peers` | gauge | — | Distinct remote nodes. |
 | `ton_adnl_transport_peer_pairs` | gauge | — | `(local_id, peer_id)` pairs. |
@@ -295,7 +295,7 @@ port) and folds their stats together.
 | `ton_quic_wire_bytes_total` | counter | `direction` | UDP payload bytes. Inbound counts each recvmmsg message, i.e. the whole GRO super-buffer. |
 | `ton_quic_wire_packets_total` | counter | `direction` | Datagrams after GRO/GSO segmentation, so bytes-per-packet is only meaningful in aggregate. |
 | `ton_quic_wire_syscalls_total` | counter | `direction` | Actual UDP send/receive OS calls. An mmsg batch is one call; the fallback counts every per-datagram call. Empty or failed calls and each user-space retry after `EINTR` count too. |
-| `ton_quic_wire_dropped_total` | counter | `direction`, `reason` | `in,limited`: kernel receive-queue overflow (read as a delta from `SO_RXQ_OVFL` **during the scrape**) — never counted in `wire_packets`. `in,invalid`: per-message socket errors (truncated or otherwise malformed datagrams). `out,limited`: a stateless datagram the socket's send queue refused; stateless packets are not retried. `out,internal`: a datagram the kernel refused outright (`EMSGSIZE`/`EACCES`/`EPERM`), or a stateless send that failed with an error. Blocked connection egress *is* retried and is not counted here. `in,internal` and `out,invalid` are never incremented. |
+| `ton_quic_wire_dropped_total` | counter | `direction`, `reason` | `in,limited`: kernel receive-queue overflow (read as a delta from `SO_RXQ_OVFL` **during the scrape**) — never counted in `wire_packets`. `in,isolated` counts datagrams rejected by the isolation allowlist because of their source IP. They already contribute to `wire_packets` and `wire_bytes`. `in,invalid`: per-message socket errors (truncated or otherwise malformed datagrams). `out,limited`: a stateless datagram the socket's send queue refused; stateless packets are not retried. `out,internal`: a datagram the kernel refused outright (`EMSGSIZE`/`EACCES`/`EPERM`), or a stateless send that failed with an error. Blocked connection egress *is* retried and is not counted here. `in,internal` and `out,invalid` are never incremented. |
 | `ton_quic_wire_listening_sockets` | gauge | — | Distinct bound UDP ports. |
 
 ### Transport
@@ -943,11 +943,12 @@ bidi and uni streams with peer-initiated bidi streams, so it cannot isolate the 
 the defaults, those three independent limits are 4096 each. Message sends normally consume the
 peer's uni budget; old-peer fallback consumes its bidi budget.
 
-**Why am I dropping traffic?** The reason axis separates runbooks — `limited` on the wire tier is
-kernel receive-queue overflow (raise `SO_RCVBUF` / add CPU), `invalid` is garbage from peers,
-`internal` is our own failure:
+**Why am I dropping traffic?** On inbound UDP, `limited` indicates kernel receive-queue overflow,
+`invalid` indicates malformed datagrams, and `internal` indicates a local failure. QUIC also reports
+`isolated` when the source IP falls outside the isolation allowlist.
 
 ```promql
+sum by (reason) (rate(ton_quic_wire_dropped_total{direction="in"}[5m]))
 sum by (reason) (rate(ton_adnl_wire_dropped_total{direction="in"}[5m]))
 sum by (reason, direction) (rate(ton_adnl_transport_dropped_total[5m]))
 ```
@@ -1114,15 +1115,17 @@ of it.
   pre-auth transport counters likewise cannot carry trust because the peer may not be authenticated.
 Worth knowing before building dashboards or alerts on these.
 
-**Permanently-zero series.** These are emitted on every scrape but nothing increments them:
+**Permanently-zero series.** The shared drop reasons include `isolated` on every tier.
+Only `ton_quic_wire_dropped_total{direction="in",reason="isolated"}` can increment for this reason.
+The following series also stay at zero on every scrape.
+
 `ton_quic_app_dropped_total{direction="in"}` and `{direction="out",reason="invalid"}`;
 `ton_adnl_transport_dropped_total{direction="in",reason="limited"}`;
 `ton_quic_transport_dropped_total{direction="out",reason="invalid"|"limited"}`;
 `ton_adnl_wire_dropped_total{direction="out",reason="invalid"|"limited"}`;
 `ton_quic_wire_dropped_total{direction="in",reason="internal"}` and
 `{direction="out",reason="invalid"}`;
-four of the six cells of `ton_adnl_app_dropped_total` (it only ever uses `in,limited` and
-`out,limited`);
+all `ton_adnl_app_dropped_total` series except `in,limited` and `out,limited`;
 and six of the 56 block-stats series — `candidate_stored` is unreachable in both families
 (four series), and `ton_received_total{source="unknown"}` cannot fire (two series;
 `ton_first_received_total`'s `unknown` cell *can*). The three block-broadcast sources have live

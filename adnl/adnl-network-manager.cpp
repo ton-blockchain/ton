@@ -16,6 +16,8 @@
 
     Copyright 2017-2020 Telegram Systems LLP
 */
+#include <algorithm>
+
 #include "td/actor/coro_utils.h"
 
 #include "adnl-network-manager.hpp"
@@ -51,6 +53,16 @@ size_t AdnlNetworkManagerImpl::add_listening_udp_port(td::uint16 port) {
   if (it != port_2_socket_.end()) {
     return it->second;
   }
+  auto idx = udp_sockets_.size();
+  port_2_socket_[port] = idx;
+  udp_sockets_.emplace_back(port);
+  if (enabled_) {
+    open_socket(idx);
+  }
+  return idx;
+}
+
+void AdnlNetworkManagerImpl::open_socket(size_t idx) {
   class Callback : public td::UdpServer::Callback {
    public:
     Callback(td::actor::ActorShared<AdnlNetworkManagerImpl> manager, size_t idx)
@@ -64,14 +76,40 @@ size_t AdnlNetworkManagerImpl::add_listening_udp_port(td::uint16 port) {
       td::actor::send_closure_later(manager_, &AdnlNetworkManagerImpl::receive_udp_message, std::move(udp_message),
                                     idx_);
     }
+    void on_udp_socket_closed() override {
+      td::actor::send_closure_later(manager_, &AdnlNetworkManagerImpl::on_udp_socket_closed, idx_);
+    }
   };
 
-  auto idx = udp_sockets_.size();
-  auto X = td::UdpServer::create("udp server", port, std::make_unique<Callback>(actor_shared(this), idx));
-  X.ensure();
-  port_2_socket_[port] = idx;
-  udp_sockets_.push_back(UdpSocketDesc{port, X.move_as_ok()});
-  return idx;
+  auto &socket = udp_sockets_[idx];
+  socket.server = td::UdpServer::create("udp server", socket.port, std::make_unique<Callback>(actor_shared(this), idx))
+                      .move_as_ok();
+  socket.reflected = {};
+}
+
+void AdnlNetworkManagerImpl::set_enabled(bool enabled) {
+  if (enabled_ == enabled) {
+    return;
+  }
+  enabled_ = enabled;
+  for (size_t idx = 0; idx < udp_sockets_.size(); ++idx) {
+    auto &socket = udp_sockets_[idx];
+    if (enabled_) {
+      if (socket.server.empty() && !socket.closing) {
+        open_socket(idx);
+      }
+    } else if (!socket.server.empty()) {
+      socket.closing = true;
+      socket.server.reset();
+    }
+  }
+}
+
+void AdnlNetworkManagerImpl::on_udp_socket_closed(size_t idx) {
+  udp_sockets_[idx].closing = false;
+  if (enabled_) {
+    open_socket(idx);
+  }
 }
 
 void AdnlNetworkManagerImpl::add_self_addr(td::IPAddress addr, AdnlCategoryMask cat_mask, td::uint32 priority) {
@@ -91,6 +129,9 @@ void AdnlNetworkManagerImpl::add_self_addr(td::IPAddress addr, AdnlCategoryMask 
 }
 
 void AdnlNetworkManagerImpl::receive_udp_message(td::UdpMessage message, size_t idx) {
+  if (!enabled_) {
+    return;
+  }
   if (!callback_) {
     record_dropped(metrics::Direction::in, metrics::Reason::internal);
     LOG(ERROR) << this << ": dropping IN message [?->?]: peer table unitialized";
@@ -114,6 +155,9 @@ void AdnlNetworkManagerImpl::receive_udp_message(td::UdpMessage message, size_t 
     return;
   }
   auto &socket = udp_sockets_[idx];
+  if (socket.server.empty()) {
+    return;
+  }
   if (socket.in_desc == std::numeric_limits<size_t>::max()) {
     record_dropped(metrics::Direction::in, metrics::Reason::internal);
     VLOG(adnl, WARNING) << this << ": received packet to port without InDesc";
@@ -134,6 +178,9 @@ void AdnlNetworkManagerImpl::receive_udp_message(td::UdpMessage message, size_t 
 
 void AdnlNetworkManagerImpl::send_udp_packet(AdnlNodeIdShort src_id, AdnlNodeIdShort dst_id, td::IPAddress dst_addr,
                                              td::uint32 priority, td::BufferSlice data) {
+  if (!enabled_) {
+    return;
+  }
   auto it = adnl_id_2_cat_.find(src_id);
   if (it == adnl_id_2_cat_.end()) {
     record_dropped(metrics::Direction::out, metrics::Reason::internal);
@@ -150,6 +197,9 @@ void AdnlNetworkManagerImpl::send_udp_packet(AdnlNodeIdShort src_id, AdnlNodeIdS
 
   auto &v = *out;
   auto &socket = udp_sockets_[v.socket_idx];
+  if (socket.server.empty()) {
+    return;
+  }
 
   td::UdpMessage M;
   M.address = dst_addr;
@@ -166,11 +216,15 @@ void AdnlNetworkManagerImpl::send_udp_packet(AdnlNodeIdShort src_id, AdnlNodeIdS
 
 td::actor::Task<> AdnlNetworkManagerImpl::collect(metrics::Context ctx) {
   // Fold the socket-level counters (send/receive calls, kernel drops) into the wire tier as deltas
-  // against the last scrape. Sockets are only ever appended, so indexing by position is stable
-  // across the suspension.
+  // against the last scrape. A socket at the same index may have been reopened since the ask.
   std::vector<td::actor::StartedTask<td::UdpServerStats>> asks;
-  for (auto &socket : udp_sockets_) {
-    asks.push_back(td::actor::ask(socket.server.get(), &td::UdpServer::collect));
+  std::vector<std::pair<size_t, td::actor::ActorId<td::UdpServer>>> sockets;
+  for (size_t i = 0; i < udp_sockets_.size(); ++i) {
+    auto server = udp_sockets_[i].server.get();
+    if (!server.empty()) {
+      sockets.emplace_back(i, server);
+      asks.push_back(td::actor::ask(server, &td::UdpServer::collect));
+    }
   }
   auto stats = co_await td::actor::all_wrap(std::move(asks));
   // Socket counters only grow, so an inversion means this ask completed out of order against a newer
@@ -180,13 +234,14 @@ td::actor::Task<> AdnlNetworkManagerImpl::collect(metrics::Context ctx) {
     return cur.syscalls < prev.syscalls || cur.dropped < prev.dropped || cur.bytes < prev.bytes ||
            cur.packets < prev.packets;
   };
-  CO_TRY_BOOL(stats.size() <= udp_sockets_.size());
   for (size_t i = 0; i < stats.size(); i++) {
-    if (stats[i].is_error()) {
+    auto [socket_idx, server] = sockets[i];
+    auto &socket = udp_sockets_[socket_idx];
+    if (stats[i].is_error() || socket.server.get() != server) {
       continue;
     }
     const auto &cur = stats[i].ok();
-    auto &prev = udp_sockets_[i].reflected;
+    auto &prev = socket.reflected;
     if (regressed(cur.in, prev.in) || regressed(cur.out, prev.out)) {
       continue;
     }
@@ -207,7 +262,8 @@ td::actor::Task<> AdnlNetworkManagerImpl::collect(metrics::Context ctx) {
     prev = cur;
   }
 
-  metrics_.listening_sockets.set(udp_sockets_.size());
+  metrics_.listening_sockets.set(std::count_if(udp_sockets_.begin(), udp_sockets_.end(),
+                                               [](const auto &socket) { return !socket.server.empty(); }));
   ctx.with_name("adnl").with_name("wire").collect(metrics_);
   co_return {};
 }

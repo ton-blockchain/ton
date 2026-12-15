@@ -364,6 +364,10 @@ class ValidatorManagerImpl : public ValidatorManager {
     promise.set_value(td::Unit());
   }
 
+  void update_registry_addresses(ValidatorRegistryAddresses addresses) override {
+    callback_->on_registry_addresses(std::move(addresses));
+  }
+
   void add_temp_key(PublicKeyHash key, td::Promise<td::Unit> promise) override {
     if (validator_keys_.insert(key).second) {
       td::actor::send_closure(validator_registry_watcher_, &ValidatorRegistryWatcher::add_validator_key, key);

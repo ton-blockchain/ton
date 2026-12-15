@@ -387,6 +387,23 @@ int main() {
   }
   LOG(ERROR) << "success";
 
+  remaining += 2;
+  scheduler.run_in_context([&] {
+    auto key = ton::dht::DhtKey{key_short_id, "test-0", 0};
+    td::actor::send_closure(dht.front(), &ton::dht::Dht::set_enabled, false);
+    td::actor::send_closure(dht.front(), &ton::dht::Dht::get_value, key.clone(),
+                            td::PromiseCreator::lambda([&](td::Result<ton::dht::DhtValue> result) {
+                              CHECK(result.is_error() && result.error().message() == "DHT is disabled");
+                              --remaining;
+                            }));
+    td::actor::send_closure(dht.front(), &ton::dht::Dht::set_enabled, true);
+    td::actor::send_closure(dht.front(), &ton::dht::Dht::get_value, std::move(key),
+                            td::PromiseCreator::lambda([&](td::Result<ton::dht::DhtValue> result) {
+                              result.ensure();
+                              --remaining;
+                            }));
+  });
+
   for (td::uint32 x = 0; x < 100; x++) {
     ton::dht::DhtKey dht_key{key_short_id, PSTRING() << "test-" << x, x % 8};
 

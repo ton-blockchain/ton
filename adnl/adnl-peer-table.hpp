@@ -138,6 +138,15 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
     }
     return td::Status::Error(ErrorCode::notready, "static node not found");
   }
+  td::Result<AdnlNode> get_registry_peer(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id) override {
+    if (!local_ids_.contains(local_id)) {
+      return td::Status::Error("unknown local id");
+    }
+    if (auto it = static_nodes_.find(peer_id); it != static_nodes_.end()) {
+      return it->second;
+    }
+    return td::Status::Error(ErrorCode::notready, "peer not found in registry");
+  }
   td::actor::Task<> collect(metrics::Context ctx) override;
   void absorb_metrics(AdnlPeerPairMetrics delta, td::Promise<td::Unit> done) override;
   void record_query_duration(AdnlNodeIdShort src, td::int32 magic, double seconds, bool ok) override {
