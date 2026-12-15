@@ -113,6 +113,24 @@ void QuicSender::get_conn_ip_str(adnl::AdnlNodeIdShort l_id, adnl::AdnlNodeIdSho
   td::actor::send_closure(connection->server, &QuicServer::get_conn_ip_str, connection->cid, std::move(promise));
 }
 
+void QuicSender::get_known_peer_ip_str(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id,
+                                       td::Promise<td::string> promise) {
+  auto on_live_ip = [adnl = adnl_, local_id, peer_id,
+                     promise = std::move(promise)](td::Result<td::string> live) mutable {
+    if (live.is_ok() && live.ok() != "undefined") {
+      promise.set_value(live.move_as_ok());
+      return;
+    }
+    auto on_cached_node = promise.wrap([](adnl::AdnlNode node) -> td::Result<td::string> {
+      TRY_RESULT(ip, node.addr_list().get_quic_address());
+      return PSTRING() << ip.get_ip_str() << ":" << ip.get_port();
+    });
+    td::actor::send_closure(adnl, &adnl::AdnlPeerTable::get_cached_peer_node, local_id, peer_id,
+                            std::move(on_cached_node));
+  };
+  get_conn_ip_str(local_id, peer_id, std::move(on_live_ip));
+}
+
 void QuicSender::set_quic_options(QuicServer::Options options) {
   options.ip_allowlist_enabled = server_options_.ip_allowlist_enabled;
   options.ip_allowlist = std::move(server_options_.ip_allowlist);

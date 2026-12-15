@@ -22,8 +22,10 @@
 #include "adnl/adnl-node-id.hpp"
 #include "adnl/adnl-node.h"
 #include "auto/tl/ton_api.h"
+#include "td/actor/coro_utils.h"
 #include "td/utils/Status.h"
 #include "td/utils/Time.h"
+#include "td/utils/port/IPAddress.h"
 #include "td/utils/port/signals.h"
 
 #include "overlay.hpp"
@@ -31,6 +33,18 @@
 namespace ton {
 
 namespace overlay {
+
+static std::optional<td::uint32> peer_ipv4(td::Result<td::string> endpoint) {
+  if (endpoint.is_error()) {
+    return std::nullopt;
+  }
+  const auto &host_port = endpoint.ok();
+  auto ip = td::IPAddress::get_ipv4_address(host_port.substr(0, host_port.rfind(':')));
+  if (ip.is_error()) {
+    return std::nullopt;
+  }
+  return ip.ok().get_ipv4();
+}
 
 void OverlayImpl::del_peer(const adnl::AdnlNodeIdShort &id) {
   auto P = peer_list_.peers_.get(id);
@@ -44,6 +58,13 @@ void OverlayImpl::del_peer(const adnl::AdnlNodeIdShort &id) {
 
   VLOG(overlay, DEBUG) << this << ": deleting peer " << id;
 
+  if (P->admission_ipv4) {
+    auto it = peer_list_.admitted_per_ipv4_.find(*P->admission_ipv4);
+    CHECK(it != peer_list_.admitted_per_ipv4_.end() && it->second > 0);
+    if (--it->second == 0) {
+      peer_list_.admitted_per_ipv4_.erase(it);
+    }
+  }
   broadcasts_plumtree_.remove_peer(this, id);
   peer_list_.peers_.remove(id);
 }
@@ -61,7 +82,8 @@ void OverlayImpl::del_some_peers() {
   }
 }
 
-void OverlayImpl::add_peer(OverlayNode node, bool verified, bool checked_signature) {
+void OverlayImpl::add_peer(OverlayNode node, bool verified, bool checked_signature,
+                           std::optional<td::uint32> admission_ipv4) {
   td::Timestamp now = td::Timestamp::now();
   if (!verified && !receive_peers_rate_limiter_.check(now)) {
     VLOG(overlay, DEBUG) << this << ": dropping new peer: rate limit exceeded";
@@ -107,25 +129,61 @@ void OverlayImpl::add_peer(OverlayNode node, bool verified, bool checked_signatu
     VLOG(overlay, DEBUG) << this << ": updating peer " << id << " up to version " << node.version();
     V->update(std::move(node));
   } else if (verified) {
-    VLOG(overlay, DEBUG) << this << ": adding peer " << id << " of version " << node.version();
-    peer_list_.peers_.insert(id, OverlayPeer(std::move(node)));
+    OverlayPeer peer(std::move(node));
+    if (overlay_type_ == OverlayType::Public) {
+      if (!admission_ipv4) {
+        return;
+      }
+      auto &count = peer_list_.admitted_per_ipv4_[*admission_ipv4];
+      if (count >= PeerList::max_peers_per_ipv4) {
+        return;
+      }
+      ++count;
+      peer.admission_ipv4 = admission_ipv4;
+    }
+    VLOG(overlay, DEBUG) << this << ": adding peer " << id << " of version " << peer.get_version();
+    peer_list_.peers_.insert(id, std::move(peer));
     peer_list_.pending_peers_.remove(id);
     del_some_peers();
   } else if (!processing_pending_peers_.contains(id)) {
-    VLOG(overlay, DEBUG) << this << ": adding pending peer " << id << " of version " << node.version();
-    auto pending = peer_list_.pending_peers_.get(id);
-    if (pending) {
+    if (auto *pending = peer_list_.pending_peers_.get(id)) {
       pending->update(std::move(node));
+      process_pending_peers();
+    } else if (overlay_type_ != OverlayType::Public) {
+      queue_pending_peer(std::move(node));
     } else {
-      peer_list_.pending_peers_.insert(id, std::move(node));
+      processing_pending_peers_.insert(id);
+      check_pending_peer_ip(std::move(node)).start().detach_silent();
     }
-    while (peer_list_.pending_peers_.size() > opts_.max_pending_peers_) {
-      auto to_remove = peer_list_.pending_peers_.get_random();
-      CHECK(to_remove);
-      peer_list_.pending_peers_.remove(to_remove->adnl_id_short());
-    }
-    process_pending_peers();
   }
+}
+
+td::actor::Task<> OverlayImpl::check_pending_peer_ip(OverlayNode node) {
+  auto id = node.adnl_id_short();
+  auto ip = peer_ipv4(co_await td::actor::ask(quic_, &adnl::AdnlSenderEx::get_known_peer_ip_str, local_id_, id).wrap());
+  processing_pending_peers_.erase(id);
+  if (ip) {
+    auto it = peer_list_.admitted_per_ipv4_.find(*ip);
+    if (it != peer_list_.admitted_per_ipv4_.end() && it->second >= PeerList::max_peers_per_ipv4) {
+      co_return {};
+    }
+  }
+  if (!peer_list_.peers_.exists(id)) {
+    queue_pending_peer(std::move(node));
+  }
+  co_return {};
+}
+
+void OverlayImpl::queue_pending_peer(OverlayNode node) {
+  auto id = node.adnl_id_short();
+  VLOG(overlay, DEBUG) << this << ": adding pending peer " << id << " of version " << node.version();
+  peer_list_.pending_peers_.insert(id, std::move(node));
+  while (peer_list_.pending_peers_.size() > opts_.max_pending_peers_) {
+    auto to_remove = peer_list_.pending_peers_.get_random();
+    CHECK(to_remove);
+    peer_list_.pending_peers_.remove(to_remove->adnl_id_short());
+  }
+  process_pending_peers();
 }
 
 void OverlayImpl::process_pending_peers() {
@@ -167,9 +225,18 @@ td::actor::Task<> OverlayImpl::process_pending_peer(OverlayNode node) {
                           << " - unsupported protocol version " << version.first << "." << version.second;
       break;
     }
-    VLOG(overlay, INFO) << this << ": adding pending peer " << node.adnl_id_short();
+    std::optional<td::uint32> admission_ipv4;
+    if (overlay_type_ == OverlayType::Public) {
+      auto endpoint =
+          co_await td::actor::ask(quic_, &adnl::AdnlSenderInterface::get_conn_ip_str, local_id_, node.adnl_id_short())
+              .wrap();
+      admission_ipv4 = peer_ipv4(std::move(endpoint));
+      if (!admission_ipv4) {
+        break;
+      }
+    }
     processing_pending_peers_.erase(node.adnl_id_short());
-    add_peer(std::move(node), /* verified = */ true, /* checked_signature = */ true);
+    add_peer(std::move(node), /* verified = */ true, /* checked_signature = */ true, admission_ipv4);
     co_return {};
   }
   VLOG(overlay, INFO) << this << ": dropping pending node " << node.adnl_id_short() << " - probe failed";
