@@ -61,7 +61,7 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase, private Flo
     // RFC 9221 DATAGRAM frame size; 0 keeps messages on streams.
     td::uint32 max_datagram_frame_size = 0;
     bool ip_allowlist_enabled = false;
-    IpAllowlist ip_allowlist;
+    IpAllowlist ip_allowlist = {};
   };
   // Per-connection peer info, resolved from the (local_id, peer_id) MTU registry at handshake
   // and stamped on the connection: the max message size we accept from the peer, and whether it
