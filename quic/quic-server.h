@@ -37,6 +37,8 @@ struct QuicConnectionPImpl;
 
 class QuicServer : public td::actor::Actor, public td::ObserverBase, private FloodGuard::Host {
  public:
+  using IpAllowlist = std::set<td::uint32>;
+
   struct Options {
     bool enable_gso = true;
     bool enable_gro = true;
@@ -58,6 +60,8 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase, private Flo
     bool message_streams_bidi = false;
     // RFC 9221 DATAGRAM frame size; 0 keeps messages on streams.
     td::uint32 max_datagram_frame_size = 0;
+    bool ip_allowlist_enabled = false;
+    IpAllowlist ip_allowlist = {};
   };
   // Per-connection peer info, resolved from the (local_id, peer_id) MTU registry at handshake
   // and stamped on the connection: the max message size we accept from the peer, and whether it
@@ -108,6 +112,7 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase, private Flo
   // Close a connection, telling the peer why; an abuse close also discourages the IP.
   void close_connection(QuicConnectionId cid, CloseCode code);
   void set_reserved_only(bool reserved_only);
+  void set_ip_allowlist(bool enabled, IpAllowlist ips);
   void log_stats(std::string reason = "stats");
 
   // A handshake's direction is who dialled: `out` is us, `in` is the peer.
@@ -249,6 +254,7 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase, private Flo
   std::shared_ptr<ConnectionState> find_connection(const QuicConnectionId &cid);
   td::Result<QuicStreamID> send_stream_on(ConnectionState &state, std::variant<QuicStreamID, StreamOptions> stream,
                                           td::BufferSlice data, bool is_end);
+  bool allows_ip(const td::IPAddress &address) const;
   td::Result<std::shared_ptr<ConnectionState>> get_or_create_connection(const UdpMessageBuffer &msg_in);
   td::Result<std::shared_ptr<ConnectionState>> create_inbound_connection(const UdpMessageBuffer &msg_in,
                                                                          const VersionCid &initial_packet,

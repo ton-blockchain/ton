@@ -119,7 +119,7 @@ void FullNodeCustomOverlay::receive_query(adnl::AdnlNodeIdShort src, td::BufferS
 }
 
 void FullNodeCustomOverlay::send_external_message(td::BufferSlice data) {
-  if (!inited_ || opts_.config_.ext_messages_broadcast_disabled_) {
+  if (!inited_) {
     return;
   }
   VLOG(full_node, DEBUG) << "Sending external message to custom overlay \"" << name_ << "\"";
@@ -276,6 +276,8 @@ void FullNodeCustomOverlay::init() {
   overlay::OverlayPrivacyRules rules{overlay::Overlays::max_fec_broadcast_size(), 0, std::move(authorized_keys)};
   overlay::OverlayOptions overlay_options;
   overlay_options.name_ = "custom." + name_;
+  quic_endpoints_.erase(local_id_);
+  overlay_options.quic_endpoints_ = std::move(quic_endpoints_);
   overlay_options.broadcast_speed_multiplier_ = opts_.private_broadcast_speed_multiplier_;
   overlay_options.send_twostep_broadcast_ = true;
 
@@ -283,7 +285,7 @@ void FullNodeCustomOverlay::init() {
       overlays_, &overlay::Overlays::create_private_overlay_ex, local_id_, overlay_id_full_.clone(), nodes_,
       std::make_unique<Callback>(actor_id(this)), rules,
       PSTRING() << R"({ "type": "custom-overlay", "name": ")" << td::format::Escaped{name_} << R"(" })",
-      overlay_options);
+      std::move(overlay_options));
 
   inited_ = true;
   if (send_queries_ && !accept_queries_.empty()) {

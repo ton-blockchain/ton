@@ -139,10 +139,6 @@ void FullNodeShardImpl::create_overlay() {
 void FullNodeShardImpl::check_broadcast(PublicKeyHash src, td::BufferSlice broadcast, td::Promise<td::Unit> promise) {
   TRY_RESULT_PROMISE(promise, message,
                      fetch_tl_object<ton_api::tonNode_externalMessageBroadcast>(std::move(broadcast), true));
-  if (opts_.config_.ext_messages_broadcast_disabled_) {
-    promise.set_error(td::Status::Error("rebroadcasting external messages is disabled"));
-    promise = [](td::Result<td::Unit>) {};
-  }
   process_external_message_broadcast(*message, std::move(promise));
 }
 
@@ -162,7 +158,7 @@ void FullNodeShardImpl::process_external_message_broadcast(ton_api::tonNode_exte
   }
 
   auto data = std::move(message.message_->data_);
-  if (opts_.public_rebroadcast_enabled_ && !opts_.config_.ext_messages_broadcast_disabled_) {
+  if (opts_.public_rebroadcast_enabled_) {
     auto relay_promise =
         td::PromiseCreator::lambda([promise = std::move(promise), full_node = full_node_, shard = shard_,
                                     relay_data = data.clone()](td::Result<td::Unit> result) mutable {

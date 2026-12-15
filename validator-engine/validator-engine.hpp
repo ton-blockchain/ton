@@ -93,7 +93,6 @@ struct Config {
   std::vector<FullNodeSlave> full_node_slaves;
   std::map<td::int32, ton::PublicKeyHash> full_node_masters;
   std::map<td::int32, ton::PublicKeyHash> liteservers;
-  ton::validator::fullnode::FullNodeConfig full_node_config;
   std::map<td::int32, Control> controls;
   std::set<ton::PublicKeyHash> gc;
   std::vector<ton::ShardIdFull> shards_to_monitor;
@@ -158,6 +157,7 @@ class ValidatorEngine : public td::actor::Actor {
   td::actor::ActorOwn<ton::adnl::Adnl> adnl_;
   td::actor::ActorOwn<ton::quic::QuicSender> quic_;
   std::map<ton::PublicKeyHash, td::actor::ActorOwn<ton::dht::Dht>> dht_nodes_;
+  bool transport_isolated_ = false;
   ton::PublicKeyHash default_dht_node_ = ton::PublicKeyHash::zero();
   td::actor::ActorOwn<ton::overlay::Overlays> overlay_manager_;
   td::actor::ActorOwn<ton::validator::ValidatorManagerInterface> validator_manager_;
@@ -261,8 +261,7 @@ class ValidatorEngine : public td::actor::Actor {
   bool shard_block_retainer_adnl_id_fullnode_ = false;
   bool parallel_validation_ = false;
   std::string db_event_fifo_path_;
-  ton::validator::fullnode::FullNodeOptions full_node_options_ = {.config_ = {},
-                                                                  .public_broadcast_speed_multiplier_ = 3.33,
+  ton::validator::fullnode::FullNodeOptions full_node_options_ = {.public_broadcast_speed_multiplier_ = 3.33,
                                                                   .private_broadcast_speed_multiplier_ = 3.33,
                                                                   .protected_broadcast_speed_multiplier_ = 3.33,
                                                                   .initial_sync_delay_ = 60.0};
@@ -462,6 +461,7 @@ class ValidatorEngine : public td::actor::Actor {
   void started_dht();
 
   void start_quic();
+  void set_transport_isolation(bool isolated, std::set<td::uint32> allowed_ips);
   void started_quic();
 
   void start_overlays();
@@ -654,8 +654,6 @@ class ValidatorEngine : public td::actor::Actor {
   void run_control_query(ton::ton_api::engine_validator_getPerfTimerStats &query, td::BufferSlice data,
                          ton::PublicKeyHash src, td::uint32 perm, td::Promise<td::BufferSlice> promise);
   void run_control_query(ton::ton_api::engine_validator_getShardOutQueueSize &query, td::BufferSlice data,
-                         ton::PublicKeyHash src, td::uint32 perm, td::Promise<td::BufferSlice> promise);
-  void run_control_query(ton::ton_api::engine_validator_setExtMessagesBroadcastDisabled &query, td::BufferSlice data,
                          ton::PublicKeyHash src, td::uint32 perm, td::Promise<td::BufferSlice> promise);
   void run_control_query(ton::ton_api::engine_validator_addCustomOverlay &query, td::BufferSlice data,
                          ton::PublicKeyHash src, td::uint32 perm, td::Promise<td::BufferSlice> promise);

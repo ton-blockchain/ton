@@ -80,6 +80,8 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
   void add_static_nodes_from_config(AdnlNodesList nodes) override;
   void add_static_peer(AdnlNode node) override;
   void del_static_peer(AdnlNodeIdShort id) override;
+  std::set<td::uint32> update_custom_quic_endpoints(AdnlNodeIdShort local_id, QuicEndpoints endpoints,
+                                                    bool add) override;
 
   void receive_packet(td::IPAddress addr, AdnlCategoryMask cat_mask, td::BufferSlice data) override;
   void receive_decrypted_packet(AdnlNodeIdShort dst, AdnlPacket data, td::uint64 serialized_size) override;
@@ -139,6 +141,8 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
     }
     return td::Status::Error(ErrorCode::notready, "static node not found");
   }
+  void get_quic_endpoint(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, bool allow_discovery,
+                         td::Promise<td::IPAddress> promise) override;
   td::actor::Task<> collect(metrics::Context ctx) override;
   void absorb_metrics(AdnlPeerPairMetrics delta, td::Promise<td::Unit> done) override;
   void record_query_duration(AdnlNodeIdShort src, td::int32 magic, double seconds, bool ok) override {
@@ -210,6 +214,8 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
   td::actor::ActorId<dht::Dht> dht_node_;
   std::map<AdnlNodeIdShort, AdnlNode> config_static_nodes_;
   std::map<AdnlNodeIdShort, AdnlNode> static_nodes_;
+  // Multiple overlays may independently register the same (local id, peer id) route.
+  std::multimap<std::pair<AdnlNodeIdShort, AdnlNodeIdShort>, td::IPAddress> custom_quic_endpoints_;
 
   std::map<AdnlNodeIdShort, PeerInfo> peers_;
   std::map<AdnlNodeIdShort, LocalIdInfo> local_ids_;

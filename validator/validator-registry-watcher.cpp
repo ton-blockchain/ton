@@ -409,7 +409,9 @@ class ValidatorRegistryWatcherImpl : public ValidatorRegistryWatcher {
      private:
       td::actor::ActorId<ValidatorRegistryWatcherImpl> actor_;
     };
-    td::actor::send_closure(adnl_, &adnl::Adnl::add_local_id_callback, std::make_unique<Cb>(actor_id(this)));
+    // ADNL replays all existing local IDs before completing the registration.
+    td::actor::send_closure(adnl_, &adnl::Adnl::add_local_id_callback, std::make_unique<Cb>(actor_id(this)),
+                            td::promise_send_closure(actor_id(this), &ValidatorRegistryWatcherImpl::local_ids_loaded));
   }
 
   void add_validator_key(PublicKeyHash key_hash) override {
@@ -423,6 +425,12 @@ class ValidatorRegistryWatcherImpl : public ValidatorRegistryWatcher {
   void del_validator_key(PublicKeyHash key_hash) override {
     local_validators_.erase(key_hash);
     update_is_current_validator();
+  }
+
+  void init_addresses(Ref<MasterchainState> mc_state) override {
+    auto new_registry_state = ValidatorRegistryState::fetch(std::move(mc_state));
+    read_adnl_id_diff(*new_registry_state);
+    registry_state_ = std::move(new_registry_state);
   }
 
   void update(Ref<MasterchainState> mc_state, Ref<ValidatorManagerOptions> opts) override;
@@ -440,7 +448,8 @@ class ValidatorRegistryWatcherImpl : public ValidatorRegistryWatcher {
   td::Timestamp try_votings_gc_at_ = td::Timestamp::now();
   td::Timestamp try_update_validator_set_at_ = td::Timestamp::now();
   bool is_current_validator_ = false;
-  bool inited_ = false;
+  bool registry_loaded_ = false;
+  bool local_ids_loaded_ = false;
 
   Ref<MasterchainState> mc_state_;
   std::unique_ptr<ValidatorRegistryState> registry_state_ = ValidatorRegistryState::create_empty();
@@ -487,12 +496,24 @@ class ValidatorRegistryWatcherImpl : public ValidatorRegistryWatcher {
   std::map<adnl::AdnlNodeIdShort, StoredAdnlId> stored_adnl_ids_;
 
   void read_adnl_id_diff(ValidatorRegistryState& new_state);
+  void notify_registry_addresses();
   void update_local_adnl_id(adnl::AdnlNodeIdShort id, LocalAdnlId& info);
+
+  void local_ids_loaded(td::Result<td::Unit> result) {
+    if (result.is_error()) {
+      LOG(ERROR) << "Failed to register ADNL local ID callback: " << result.move_as_error();
+    }
+    local_ids_loaded_ = true;
+    notify_registry_addresses();
+  }
 
   void local_id_added(adnl::AdnlNodeIdFull id_full, adnl::AdnlAddressList address_list) {
     address_list.set_version(static_cast<td::int32>(td::Clocks::system()));
-    local_adnl_ids_.emplace(id_full.compute_short_id(),
-                            LocalAdnlId{.id_full = id_full, .address_list = std::move(address_list)});
+    auto id = id_full.compute_short_id();
+    local_adnl_ids_.emplace(id, LocalAdnlId{.id_full = id_full, .address_list = std::move(address_list)});
+    if (stored_adnl_ids_.contains(id)) {
+      notify_registry_addresses();
+    }
   }
 
   void local_id_updated(adnl::AdnlNodeIdShort id, adnl::AdnlAddressList address_list) {
@@ -503,10 +524,16 @@ class ValidatorRegistryWatcherImpl : public ValidatorRegistryWatcher {
     address_list.set_version(static_cast<td::int32>(td::Clocks::system()));
     it->second.address_list = std::move(address_list);
     it->second.update_at = td::Timestamp::now();
+    if (stored_adnl_ids_.contains(id)) {
+      notify_registry_addresses();
+    }
   }
 
   void local_id_deleted(adnl::AdnlNodeIdShort id) {
     local_adnl_ids_.erase(id);
+    if (stored_adnl_ids_.contains(id)) {
+      notify_registry_addresses();
+    }
   }
 
   void update_legacy(Ref<ValidatorManagerOptions> opts);
@@ -519,6 +546,7 @@ class ValidatorRegistryWatcherImpl : public ValidatorRegistryWatcher {
 };
 
 void ValidatorRegistryWatcherImpl::update(Ref<MasterchainState> mc_state, Ref<ValidatorManagerOptions> opts) {
+  const bool first_block = mc_state_.is_null();
   mc_state_ = mc_state;
   auto new_registry_state = ValidatorRegistryState::fetch(mc_state_);
   if (voting_config_.not_null()) {
@@ -553,10 +581,9 @@ void ValidatorRegistryWatcherImpl::update(Ref<MasterchainState> mc_state, Ref<Va
   }
   read_adnl_id_diff(*new_registry_state);
   registry_state_ = std::move(new_registry_state);
-  if (mc_state_->is_key_state() || !inited_) {
+  if (mc_state_->is_key_state() || first_block) {
     update_is_current_validator();
   }
-  inited_ = true;
   for (auto& [id, info] : local_adnl_ids_) {
     update_local_adnl_id(id, info);
   }
@@ -674,6 +701,7 @@ td::Result<adnl::AdnlNode> parse_adnl_node(adnl::AdnlNodeIdShort id, Ref<vm::Cel
 }
 
 void ValidatorRegistryWatcherImpl::read_adnl_id_diff(ValidatorRegistryState& new_state) {
+  bool addresses_changed = !registry_loaded_;
   ValidatorRegistryState::scan_nodes_diff(
       *registry_state_, new_state,
       [&](adnl::AdnlNodeIdShort adnl_id, std::optional<ValidatorRegistryState::Node> old_node,
@@ -686,6 +714,7 @@ void ValidatorRegistryWatcherImpl::read_adnl_id_diff(ValidatorRegistryState& new
         UnixTime allow_update_at = new_node ? new_node->allow_update_adnl_node_at : 0;
         if (!new_node) {
           if (stored_adnl_ids_.erase(adnl_id)) {
+            addresses_changed = true;
             VLOG(validator, DEBUG) << "adnl node " << adnl_id << " removed from registry";
             td::actor::send_closure(adnl_, &adnl::Adnl::del_static_peer, adnl_id);
           }
@@ -695,6 +724,7 @@ void ValidatorRegistryWatcherImpl::read_adnl_id_diff(ValidatorRegistryState& new
         if (old_node && cell_equal(old_cell, new_cell)) {
           return;
         }
+        addresses_changed = true;
         if (new_cell.is_null()) {
           VLOG(validator, DEBUG) << "adnl node " << adnl_id << " has empty entry in registry";
           stored_adnl_ids_[adnl_id].node = std::nullopt;
@@ -713,6 +743,43 @@ void ValidatorRegistryWatcherImpl::read_adnl_id_diff(ValidatorRegistryState& new
         stored_adnl_ids_[adnl_id].node.emplace(node);
         td::actor::send_closure(adnl_, &adnl::Adnl::add_static_peer, std::move(node));
       });
+  registry_loaded_ = true;
+  if (addresses_changed) {
+    notify_registry_addresses();
+  }
+}
+
+void ValidatorRegistryWatcherImpl::notify_registry_addresses() {
+  if (!registry_loaded_ || !local_ids_loaded_) {
+    return;
+  }
+  ValidatorRegistryAddresses addresses;
+  for (const auto& [id, stored] : stored_adnl_ids_) {
+    if (!stored.node) {
+      continue;
+    }
+    const auto& list = stored.node->addr_list();
+    for (const auto& address : list.quic_addrs()) {
+      if (adnl::AdnlAddressList::is_valid_ipv4_endpoint(address)) {
+        addresses.ips.insert(address.get_ipv4());
+      }
+    }
+    for (const auto& address : list.adnl_addrs()) {
+      auto ip = address->to_ip_address();
+      if (ip.is_ok() && adnl::AdnlAddressList::is_valid_ipv4_endpoint(ip.ok())) {
+        addresses.ips.insert(ip.ok().get_ipv4());
+      }
+    }
+    if (auto local = local_adnl_ids_.find(id); local != local_adnl_ids_.end()) {
+      auto registered = list.get_quic_address();
+      auto configured = local->second.address_list.get_quic_address();
+      if (registered.is_ok() && adnl::AdnlAddressList::is_valid_ipv4_endpoint(registered.ok()) && configured.is_ok() &&
+          registered.ok() == configured.ok()) {
+        addresses.matching_local_ids.insert(id);
+      }
+    }
+  }
+  td::actor::send_closure(manager_, &ValidatorManager::update_registry_addresses, std::move(addresses));
 }
 
 void ValidatorRegistryWatcherImpl::update_local_adnl_id(adnl::AdnlNodeIdShort id, LocalAdnlId& info) {

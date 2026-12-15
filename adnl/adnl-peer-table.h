@@ -105,6 +105,8 @@ class AdnlPeerTable : public Adnl {
   virtual void unregister_channel(AdnlChannelIdShort id) = 0;
 
   virtual td::Result<AdnlNode> get_static_node(AdnlNodeIdShort id) = 0;
+  virtual void get_quic_endpoint(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, bool allow_discovery,
+                                 td::Promise<td::IPAddress> promise) = 0;
   // Read local address state without creating a peer pair or starting discovery.
   virtual void get_cached_peer_node(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id,
                                     td::Promise<AdnlNode> promise) = 0;

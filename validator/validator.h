@@ -20,6 +20,7 @@
 
 #include <deque>
 #include <functional>
+#include <set>
 #include <vector>
 
 #include "adnl/adnl.h"
@@ -261,6 +262,11 @@ struct ValidatorManagerOptions : public td::CntObject {
                                                  bool initial_sync_disabled = false);
 };
 
+struct ValidatorRegistryAddresses {
+  std::set<td::uint32> ips;
+  std::set<adnl::AdnlNodeIdShort> matching_local_ids;
+};
+
 class ValidatorManagerInterface : public td::actor::Actor {
  public:
   class Callback {
@@ -271,6 +277,8 @@ class ValidatorManagerInterface : public td::actor::Actor {
     }
     virtual void on_new_masterchain_block(td::Ref<ton::validator::MasterchainState> state,
                                           std::set<ShardIdFull> shards_to_monitor) {
+    }
+    virtual void on_registry_addresses(ValidatorRegistryAddresses addresses) {
     }
 
     virtual void send_ext_message(AccountIdPrefixFull dst, td::BufferSlice data) {

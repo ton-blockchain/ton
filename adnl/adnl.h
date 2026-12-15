@@ -18,6 +18,9 @@
 */
 #pragma once
 
+#include <map>
+#include <set>
+
 #include "auto/tl/ton_api.h"
 #include "common/errorcode.h"
 #include "keyring/keyring.h"
@@ -115,6 +118,11 @@ class Adnl : public AdnlSenderInterface {
 
   virtual void add_static_peer(AdnlNode node) = 0;
   virtual void del_static_peer(AdnlNodeIdShort id) = 0;
+
+  using QuicEndpoints = std::map<AdnlNodeIdShort, td::IPAddress>;
+  // Each local overlay membership registers its endpoints once. Return the IPs of all active registrations.
+  virtual std::set<td::uint32> update_custom_quic_endpoints(AdnlNodeIdShort local_id, QuicEndpoints endpoints,
+                                                            bool add) = 0;
 
   // adds local id. After that you can send/receive messages from/to this id
   void add_id(AdnlNodeIdFull id, AdnlAddressList addr_list, td::uint8 cat) {

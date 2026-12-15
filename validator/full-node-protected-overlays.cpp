@@ -203,10 +203,6 @@ void FullNodeProtectedOverlay::check_broadcast(PublicKeyHash src, td::BufferSlic
                                                td::Promise<td::Unit> promise) {
   TRY_RESULT_PROMISE(promise, message,
                      fetch_tl_object<ton_api::tonNode_externalMessageBroadcast>(std::move(broadcast), true));
-  if (config_.ext_messages_broadcast_disabled_) {
-    promise.set_error(td::Status::Error("rebroadcasting external messages is disabled"));
-    promise = [](td::Result<td::Unit>) {};
-  }
   process_external_message_broadcast(*message, std::move(promise));
 }
 
@@ -231,7 +227,7 @@ void FullNodeProtectedOverlay::receive_query(adnl::AdnlNodeIdShort src, td::Buff
 }
 
 void FullNodeProtectedOverlay::send_external_message(td::BufferSlice data) {
-  if (!inited_ || config_.ext_messages_broadcast_disabled_) {
+  if (!inited_) {
     return;
   }
   td::Bits256 hash = td::sha256_bits256(data);
@@ -678,15 +674,6 @@ void FullNodeProtectedOverlays::send_plumtree_stats(td::actor::ActorId<FullNodeP
   }
 }
 
-void FullNodeProtectedOverlays::set_config(FullNodeConfig config) {
-  config_ = config;
-  for (auto &[_, overlays_info] : id_to_overlays_) {
-    for (auto &[_, overlay] : overlays_info.overlays_) {
-      td::actor::send_closure(overlay, &FullNodeProtectedOverlay::set_config, config);
-    }
-  }
-}
-
 double FullNodeProtectedOverlays::update_overlays(
     td::Ref<MasterchainState> state, const std::set<PublicKeyHash> &local_keys,
     std::set<adnl::AdnlNodeIdShort> my_adnl_ids, const std::set<adnl::AdnlNodeIdShort> &local_collator_adnl_ids,
@@ -799,6 +786,8 @@ double FullNodeProtectedOverlays::update_overlays(
     }
   }
 
+  // A collator can use a different ADNL identity for its protected overlays.
+  local_transport_ids_ = local_collator_adnl_ids;
   for (adnl::AdnlNodeIdShort local_id : my_adnl_ids) {
     bool is_validator = std::binary_search(current_validators_adnl_.begin(), current_validators_adnl_.end(), local_id);
     bool is_authorized = authorized_nodes_.contains(local_id);
@@ -806,6 +795,7 @@ double FullNodeProtectedOverlays::update_overlays(
       id_to_overlays_.erase(local_id);
       continue;
     }
+    local_transport_ids_.insert(local_id);
     if (is_authorized) {
       authority_until = std::max<double>(authority_until, state->get_unix_time() + 3600 * 12);
     }
@@ -820,8 +810,7 @@ double FullNodeProtectedOverlays::update_overlays(
       if (overlay.empty()) {
         overlay = td::actor::create_actor<FullNodeProtectedOverlay>(
             PSTRING() << "ProtectedOv" << shard, local_id, shard, zero_state_file_hash, current_validators_adnl_,
-            receive_plumtree_broadcasts, config_, broadcast_speed_multiplier, adnl, overlays, validator_manager,
-            full_node);
+            receive_plumtree_broadcasts, broadcast_speed_multiplier, adnl, overlays, validator_manager, full_node);
         td::actor::send_closure(overlay, &FullNodeProtectedOverlay::update_authorized_nodes,
                                 std::vector(authorized_nodes_.begin(), authorized_nodes_.end()),
                                 std::vector<adnl::AdnlNodeIdShort>());

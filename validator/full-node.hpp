@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <queue>
 #include <set>
 #include <token-manager.h>
@@ -62,10 +63,6 @@ inline constexpr metrics::LabelEnum<ExternalRelayResult, 2> ton_metric_label(Ext
 
 class FullNodeImpl : public FullNode {
  public:
-  void update_dht_node(td::actor::ActorId<dht::Dht> dht) override {
-    dht_ = dht;
-  }
-
   void add_permanent_key(PublicKeyHash key, td::Promise<td::Unit> promise) override;
   void del_permanent_key(PublicKeyHash key, td::Promise<td::Unit> promise) override;
   void add_collator_adnl_id(adnl::AdnlNodeIdShort id) override;
@@ -78,13 +75,13 @@ class FullNodeImpl : public FullNode {
                                         td::Promise<td::Unit> promise) override;
 
   void update_adnl_id(adnl::AdnlNodeIdShort adnl_id, td::Promise<td::Unit> promise) override;
-  void set_config(FullNodeConfig config) override;
 
   void add_custom_overlay(CustomOverlayParams params, td::Promise<td::Unit> promise) override;
   void del_custom_overlay(std::string name, td::Promise<td::Unit> promise) override;
   void relay_external_message_to_protected_overlay(ShardIdFull shard, td::BufferSlice data) override;
 
   void on_new_masterchain_block(td::Ref<MasterchainState> state, std::set<ShardIdFull> shards_to_monitor);
+  void on_registry_addresses(ValidatorRegistryAddresses addresses);
 
   void sync_completed();
 
@@ -138,10 +135,10 @@ class FullNodeImpl : public FullNode {
 
   FullNodeImpl(adnl::AdnlNodeIdShort adnl_id, FileHash zero_state_file_hash, FullNodeOptions opts,
                td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
-               td::actor::ActorId<dht::Dht> dht, td::actor::ActorId<overlay::Overlays> overlays,
+               td::actor::ActorId<overlay::Overlays> overlays,
                td::actor::ActorId<ValidatorManagerInterface> validator_manager,
                td::actor::ActorId<adnl::AdnlExtClient> client, std::string db_root,
-               td::Promise<td::Unit> started_promise);
+               TransportCallback set_transport_isolation, td::Promise<td::Unit> started_promise);
 
  private:
   struct RebroadcasterMetrics {
@@ -167,9 +164,10 @@ class FullNodeImpl : public FullNode {
     td::Timestamp delete_at = td::Timestamp::never();
   };
 
+  enum class NetworkMode { Public, Isolated };
   void update_shard_actor(ShardIdFull shard, bool active);
-  void set_public_overlays_enabled(bool enabled);
-  void update_public_overlay_mode(double protected_overlay_authority_until);
+  void set_network_mode(NetworkMode mode);
+  void update_network_mode(double protected_overlay_authority_until);
   void update_protected_and_public_overlays();
   void record_public_rebroadcast_arrival(const BlockIdExt& block_id, PublicRebroadcastType type,
                                          PublicRebroadcastSource source);
@@ -183,7 +181,8 @@ class FullNodeImpl : public FullNode {
   td::actor::ActorId<FullNodeShard> get_shard_overlay_actor(ShardIdFull shard, bool historical = false);
   std::map<ShardIdFull, ShardInfo> shards_;
   int wc_monitor_min_split_ = 0;
-  bool public_overlays_enabled_ = false;
+  std::optional<NetworkMode> network_mode_;  // Unset until bootstrap needs a query or we can decide on isolation.
+  std::optional<ValidatorRegistryAddresses> registry_addresses_;
   bool initial_config_loaded_ = false;
   td::Ref<MasterchainState> last_masterchain_state_;
   std::set<ShardIdFull> last_monitoring_shards_;
@@ -191,7 +190,6 @@ class FullNodeImpl : public FullNode {
 
   td::actor::ActorId<keyring::Keyring> keyring_;
   td::actor::ActorId<adnl::Adnl> adnl_;
-  td::actor::ActorId<dht::Dht> dht_;
   td::actor::ActorId<overlay::Overlays> overlays_;
   td::actor::ActorId<ValidatorManagerInterface> validator_manager_;
 
@@ -207,6 +205,7 @@ class FullNodeImpl : public FullNode {
   std::set<PublicKeyHash> local_keys_;
   std::map<adnl::AdnlNodeIdShort, int> local_collator_nodes_;
 
+  TransportCallback set_transport_isolation_;
   td::Promise<td::Unit> started_promise_;
   FullNodeOptions opts_;
 
@@ -226,7 +225,7 @@ class FullNodeImpl : public FullNode {
   td::LRUCache<BlockIdExt, td::Unit> public_rebroadcasted_candidates_{256};
   td::LRUCache<BlockIdExt, td::Unit> public_rebroadcasted_finalities_{256};
 
-  void update_private_overlays();
+  void update_custom_overlays();
   void update_custom_overlay(CustomOverlayInfo& overlay);
   void send_block_finality_broadcast_to_custom_overlays(const BlockFinalityBroadcast& finality);
   void send_block_candidate_broadcast_to_custom_overlays(const BlockIdExt& block_id, CatchainSeqno cc_seqno,

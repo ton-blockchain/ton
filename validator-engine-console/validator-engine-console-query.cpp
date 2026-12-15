@@ -1312,28 +1312,6 @@ td::Status GetShardOutQueueSizeQuery::receive(td::BufferSlice data) {
   return td::Status::OK();
 }
 
-td::Status SetExtMessagesBroadcastDisabledQuery::run() {
-  TRY_RESULT(x, tokenizer_.get_token<int>());
-  if (x < 0 || x > 1) {
-    return td::Status::Error("value should be 0 or 1");
-  }
-  value = x;
-  return td::Status::OK();
-}
-
-td::Status SetExtMessagesBroadcastDisabledQuery::send() {
-  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_setExtMessagesBroadcastDisabled>(value);
-  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
-  return td::Status::OK();
-}
-
-td::Status SetExtMessagesBroadcastDisabledQuery::receive(td::BufferSlice data) {
-  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::engine_validator_success>(data.as_slice(), true),
-                    "received incorrect answer: ");
-  td::TerminalIO::out() << "success\n";
-  return td::Status::OK();
-}
-
 td::Status AddCustomOverlayQuery::run() {
   TRY_RESULT_ASSIGN(file_name_, tokenizer_.get_token<std::string>());
   TRY_STATUS(tokenizer_.check_endl());
@@ -1394,11 +1372,12 @@ td::Status ShowCustomOverlaysQuery::receive(td::BufferSlice data) {
   for (const auto &overlay : f->overlays_) {
     td::TerminalIO::out() << "Overlay \"" << overlay->name_ << "\": " << overlay->nodes_.size() << " nodes\n";
     for (const auto &node : overlay->nodes_) {
-      td::TerminalIO::out() << "  " << node->adnl_id_
-                            << (node->msg_sender_
-                                    ? (PSTRING() << " (msg sender, p=" << node->msg_sender_priority_ << ")")
-                                    : "")
-                            << (node->block_sender_ ? " (block sender)" : "") << "\n";
+      td::TerminalIO::out()
+          << "  " << node->adnl_id_
+          << (node->quic_ip_.empty() ? ""
+                                     : (PSTRING() << " (QUIC " << node->quic_ip_ << ":" << node->quic_port_ << ")"))
+          << (node->msg_sender_ ? (PSTRING() << " (msg sender, p=" << node->msg_sender_priority_ << ")") : "")
+          << (node->block_sender_ ? " (block sender)" : "") << "\n";
     }
     if (!overlay->sender_shards_.empty()) {
       td::TerminalIO::out() << "Sender shards:\n";
