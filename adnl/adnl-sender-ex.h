@@ -36,6 +36,9 @@ class AdnlSenderEx : public AdnlSenderInterface {
 
   virtual void add_id(AdnlNodeIdShort local_id) = 0;
 
+  virtual void set_custom_overlay_ips(std::set<td::uint32> ips) {
+  }
+
   // A hint for screening candidates. Transports may fall back to a locally known dial address.
   virtual void get_known_peer_ip_str(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id,
                                      td::Promise<td::string> promise) {

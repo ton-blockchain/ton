@@ -1372,11 +1372,12 @@ td::Status ShowCustomOverlaysQuery::receive(td::BufferSlice data) {
   for (const auto &overlay : f->overlays_) {
     td::TerminalIO::out() << "Overlay \"" << overlay->name_ << "\": " << overlay->nodes_.size() << " nodes\n";
     for (const auto &node : overlay->nodes_) {
-      td::TerminalIO::out() << "  " << node->adnl_id_
-                            << (node->msg_sender_
-                                    ? (PSTRING() << " (msg sender, p=" << node->msg_sender_priority_ << ")")
-                                    : "")
-                            << (node->block_sender_ ? " (block sender)" : "") << "\n";
+      td::TerminalIO::out()
+          << "  " << node->adnl_id_
+          << (node->quic_ip_.empty() ? ""
+                                     : (PSTRING() << " (QUIC " << node->quic_ip_ << ":" << node->quic_port_ << ")"))
+          << (node->msg_sender_ ? (PSTRING() << " (msg sender, p=" << node->msg_sender_priority_ << ")") : "")
+          << (node->block_sender_ ? " (block sender)" : "") << "\n";
     }
     if (!overlay->sender_shards_.empty()) {
       td::TerminalIO::out() << "Sender shards:\n";

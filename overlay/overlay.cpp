@@ -486,12 +486,28 @@ void OverlayImpl::start_up() {
   alarm_timestamp() = td::Timestamp::in(1);
 
   td::actor::send_closure(quic_, &adnl::AdnlSenderEx::add_id, local_id_);
+  update_custom_quic_endpoints(true);
   update_peers_mtu();
 }
 
 void OverlayImpl::tear_down() {
+  update_custom_quic_endpoints(false);
   // Whatever hasn't been scraped yet would otherwise be lost with this overlay (fire-and-forget).
   td::actor::send_closure(manager_, &Overlays::absorb_metrics, drain_metrics(), td::Promise<td::Unit>());
+}
+
+void OverlayImpl::update_custom_quic_endpoints(bool add) {
+  if (opts_.quic_endpoints_.empty()) {
+    return;
+  }
+  // Forward snapshots directly from the peer table, including during overlay teardown.
+  auto on_ips = [quic = quic_](td::Result<std::set<td::uint32>> ips) {
+    if (ips.is_ok()) {
+      td::actor::send_closure(quic, &adnl::AdnlSenderEx::set_custom_overlay_ips, ips.move_as_ok());
+    }
+  };
+  td::actor::send_closure(adnl_, &adnl::Adnl::update_custom_quic_endpoints, local_id_,
+                          add ? opts_.quic_endpoints_ : std::move(opts_.quic_endpoints_), add, std::move(on_ips));
 }
 
 void OverlayImpl::update_peers_mtu() {

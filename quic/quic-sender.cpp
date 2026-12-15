@@ -74,6 +74,7 @@ QuicSender::QuicSender(td::actor::ActorId<adnl::AdnlPeerTable> adnl, td::actor::
     , adnl_(std::move(adnl))
     , keyring_(std::move(keyring))
     , server_options_(options)
+    , registry_ips_(options.ip_allowlist)
     , flood_limits_(flood_limits) {
   // Our outbound connections carry only the streams we open; the peer replies on them and never
   // opens its own. Advertise no peer-stream credit so the transport layer refuses any it tries.
@@ -140,6 +141,26 @@ void QuicSender::set_quic_options(QuicServer::Options options) {
 }
 
 void QuicSender::set_transport_isolation(bool isolated, QuicServer::IpAllowlist ips) {
+  registry_ips_ = std::move(ips);
+  update_ip_allowlist(isolated);
+}
+
+void QuicSender::set_custom_overlay_ips(QuicServer::IpAllowlist ips) {
+  custom_ips_ = std::move(ips);
+  if (server_options_.ip_allowlist_enabled) {
+    update_ip_allowlist(true);
+  }
+}
+
+void QuicSender::update_ip_allowlist(bool isolated) {
+  QuicServer::IpAllowlist ips;
+  if (isolated) {
+    ips = registry_ips_;
+    ips.insert(custom_ips_.begin(), custom_ips_.end());
+  }
+  if (server_options_.ip_allowlist_enabled == isolated && server_options_.ip_allowlist == ips) {
+    return;
+  }
   server_options_.ip_allowlist_enabled = isolated;
   server_options_.ip_allowlist = std::move(ips);
   for (auto &[_, server] : servers_by_port_) {
@@ -486,25 +507,17 @@ td::actor::Task<td::Unit> QuicSender::init_connection(AdnlPath path, std::shared
 }
 
 td::actor::Task<td::Unit> QuicSender::init_connection_inner(AdnlPath path, std::shared_ptr<Connection> conn) {
-  bool registry_only;
-  td::Result<adnl::AdnlNode> node;
+  bool isolated;
+  td::Result<td::IPAddress> endpoint;
   // Retry if isolation changed while the lookup was in flight.
   do {
-    registry_only = server_options_.ip_allowlist_enabled;
-    if (registry_only) {
-      node = co_await ask(adnl_, &adnl::AdnlPeerTable::get_registry_peer, path.first, path.second).wrap();
-    } else {
-      node = co_await ask(adnl_, &adnl::Adnl::get_peer_node, path.first, path.second).wrap();
-    }
-  } while (registry_only != server_options_.ip_allowlist_enabled);
-  if (node.is_error()) {
-    co_return node.move_as_error_prefix("QUIC peer lookup: ");
+    isolated = server_options_.ip_allowlist_enabled;
+    endpoint = co_await ask(adnl_, &adnl::AdnlPeerTable::get_quic_endpoint, path.first, path.second, !isolated).wrap();
+  } while (isolated != server_options_.ip_allowlist_enabled);
+  if (endpoint.is_error()) {
+    co_return endpoint.move_as_error_prefix("QUIC peer lookup: ");
   }
-  auto endpoint = node.ok().addr_list().get_quic_address();
-  if (registry_only && (endpoint.is_error() || !adnl::AdnlAddressList::is_valid_ipv4_endpoint(endpoint.ok()))) {
-    co_return td::Status::Error(ErrorCode::notready, "peer has no registry QUIC endpoint");
-  }
-  auto peer_addr = co_await std::move(endpoint);
+  auto peer_addr = endpoint.move_as_ok();
   auto peer_host = peer_addr.get_ip_host();
   auto peer_port = peer_addr.get_port();
 

@@ -59,6 +59,7 @@ class FullNodeCustomOverlay : public td::actor::Actor {
       : local_id_(local_id)
       , name_(std::move(params.name_))
       , nodes_(std::move(params.nodes_))
+      , quic_endpoints_(std::move(params.quic_endpoints_))
       , msg_senders_(std::move(params.msg_senders_))
       , block_senders_(std::move(params.block_senders_))
       , accept_queries_(std::move(params.accept_queries_))
@@ -76,6 +77,7 @@ class FullNodeCustomOverlay : public td::actor::Actor {
   adnl::AdnlNodeIdShort local_id_;
   std::string name_;
   std::vector<adnl::AdnlNodeIdShort> nodes_;
+  adnl::Adnl::QuicEndpoints quic_endpoints_;
   std::map<adnl::AdnlNodeIdShort, int> msg_senders_;
   std::set<adnl::AdnlNodeIdShort> block_senders_;
   std::set<adnl::AdnlNodeIdShort> accept_queries_;

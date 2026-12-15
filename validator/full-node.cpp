@@ -99,9 +99,7 @@ void FullNodeImpl::add_permanent_key(PublicKeyHash key, td::Promise<td::Unit> pr
   }
 
   local_keys_.insert(key);
-  for (auto &p : custom_overlays_) {
-    update_custom_overlay(p.second);
-  }
+  update_custom_overlays();
 
   if (sign_cert_by_.is_zero()) {
     for (auto &x : all_validators_) {
@@ -121,9 +119,7 @@ void FullNodeImpl::del_permanent_key(PublicKeyHash key, td::Promise<td::Unit> pr
   }
   local_keys_.erase(key);
   update_validator_telemetry_collector();
-  for (auto &p : custom_overlays_) {
-    update_custom_overlay(p.second);
-  }
+  update_custom_overlays();
 
   if (sign_cert_by_ == key) {
     sign_cert_by_ = PublicKeyHash::zero();
@@ -140,6 +136,7 @@ void FullNodeImpl::del_permanent_key(PublicKeyHash key, td::Promise<td::Unit> pr
 
 void FullNodeImpl::add_collator_adnl_id(adnl::AdnlNodeIdShort id) {
   if (++local_collator_nodes_[id] == 1) {
+    update_custom_overlays();
     update_protected_and_public_overlays();
   }
 }
@@ -150,6 +147,7 @@ void FullNodeImpl::del_collator_adnl_id(adnl::AdnlNodeIdShort id) {
     return;
   }
   local_collator_nodes_.erase(it);
+  update_custom_overlays();
   update_protected_and_public_overlays();
 }
 
@@ -218,9 +216,7 @@ void FullNodeImpl::update_adnl_id(adnl::AdnlNodeIdShort adnl_id, td::Promise<td:
     }
   }
 
-  for (auto &p : custom_overlays_) {
-    update_custom_overlay(p.second);
-  }
+  update_custom_overlays();
 }
 
 void FullNodeImpl::add_custom_overlay(CustomOverlayParams params, td::Promise<td::Unit> promise) {
@@ -232,6 +228,17 @@ void FullNodeImpl::add_custom_overlay(CustomOverlayParams params, td::Promise<td
   if (custom_overlays_.count(name)) {
     promise.set_error(td::Status::Error(PSTRING() << "duplicate custom overlay name \"" << name << "\""));
     return;
+  }
+  // QUIC shares connections across overlays, so each peer must have a consistent address.
+  for (const auto &[id, endpoint] : params.quic_endpoints_) {
+    for (const auto &[other_name, other] : custom_overlays_) {
+      const auto &addresses = other.params_.quic_endpoints_;
+      if (auto it = addresses.find(id); it != addresses.end() && it->second != endpoint) {
+        promise.set_error(
+            td::Status::Error(PSTRING() << "QUIC endpoint for " << id << " conflicts with overlay " << other_name));
+        return;
+      }
+    }
   }
   VLOG(full_node, WARNING) << "Adding custom overlay \"" << name << "\", " << params.nodes_.size() << " nodes";
   auto &p = custom_overlays_[name];
@@ -865,7 +872,9 @@ void FullNodeImpl::got_key_block_config(td::Ref<ConfigHolder> config) {
 
   if (current_validators != current_validators_) {
     current_validators_ = std::move(current_validators);
-    update_private_overlays();
+    update_custom_overlays();
+    update_validator_telemetry_collector();
+    update_plumtree_stats_collector();
   }
 
   // Let's turn off this optimization, since keyblocks are rare enough to update on each keyblock
@@ -1262,15 +1271,9 @@ void FullNodeImpl::start_up() {
   alarm_timestamp().relax(td::Timestamp::in(1.0));
 }
 
-void FullNodeImpl::update_private_overlays() {
+void FullNodeImpl::update_custom_overlays() {
   for (auto &p : custom_overlays_) {
     update_custom_overlay(p.second);
-  }
-
-  update_validator_telemetry_collector();
-  update_plumtree_stats_collector();
-  if (local_keys_.empty()) {
-    return;
   }
 }
 
@@ -1279,6 +1282,9 @@ void FullNodeImpl::update_custom_overlay(CustomOverlayInfo &overlay) {
   overlay.actors_.clear();
   CustomOverlayParams &params = overlay.params_;
   auto try_local_id = [&](const adnl::AdnlNodeIdShort &local_id) {
+    if (overlay.actors_.contains(local_id)) {
+      return;
+    }
     if (std::find(params.nodes_.begin(), params.nodes_.end(), local_id) != params.nodes_.end()) {
       auto it = old_actors.find(local_id);
       if (it != old_actors.end()) {
@@ -1292,6 +1298,9 @@ void FullNodeImpl::update_custom_overlay(CustomOverlayInfo &overlay) {
     }
   };
   try_local_id(adnl_id_);
+  for (const auto &[id, _] : local_collator_nodes_) {
+    try_local_id(id);
+  }
   for (const PublicKeyHash &local_key : local_keys_) {
     auto it = current_validators_.find(local_key);
     if (it != current_validators_.end()) {
@@ -1376,19 +1385,31 @@ bool CustomOverlayParams::send_shard(const ShardIdFull &shard) const {
                      [&](const ShardIdFull &our_shard) { return shard_intersects(shard, our_shard); });
 }
 
-CustomOverlayParams CustomOverlayParams::fetch(const ton_api::engine_validator_customOverlay &f) {
+td::Result<CustomOverlayParams> CustomOverlayParams::fetch(const ton_api::engine_validator_customOverlay &f) {
   CustomOverlayParams c;
   c.name_ = f.name_;
   for (const auto &node : f.nodes_) {
-    c.nodes_.emplace_back(node->adnl_id_);
+    auto id = adnl::AdnlNodeIdShort{node->adnl_id_};
+    c.nodes_.push_back(id);
+    if (!node->quic_ip_.empty() || node->quic_port_ != 0) {
+      td::IPAddress endpoint;
+      TRY_STATUS(endpoint.init_ipv4_port(node->quic_ip_, node->quic_port_));
+      if (!adnl::AdnlAddressList::is_valid_ipv4_endpoint(endpoint)) {
+        return td::Status::Error("invalid custom overlay QUIC endpoint");
+      }
+      auto [it, inserted] = c.quic_endpoints_.emplace(id, endpoint);
+      if (!inserted && it->second != endpoint) {
+        return td::Status::Error(PSTRING() << "conflicting QUIC endpoints for " << id);
+      }
+    }
     if (node->msg_sender_) {
-      c.msg_senders_[adnl::AdnlNodeIdShort{node->adnl_id_}] = node->msg_sender_priority_;
+      c.msg_senders_[id] = node->msg_sender_priority_;
     }
     if (node->block_sender_) {
-      c.block_senders_.emplace(node->adnl_id_);
+      c.block_senders_.insert(id);
     }
     if (node->accept_queries_) {
-      c.accept_queries_.emplace(node->adnl_id_);
+      c.accept_queries_.insert(id);
     }
   }
   for (const auto &shard : f.sender_shards_) {

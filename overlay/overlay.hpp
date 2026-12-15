@@ -433,6 +433,7 @@ class OverlayImpl : public Overlay {
   void del_peer(const adnl::AdnlNodeIdShort &id);
   bool should_remove_peer(const OverlayPeer &peer, double now);
   OverlayPeer *get_random_peer(bool only_alive = false);
+  void update_custom_quic_endpoints(bool add);
   void update_peers_mtu();
 
   void finish_dht_query() {

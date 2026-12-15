@@ -225,7 +225,7 @@ class FullNodeImpl : public FullNode {
   td::LRUCache<BlockIdExt, td::Unit> public_rebroadcasted_candidates_{256};
   td::LRUCache<BlockIdExt, td::Unit> public_rebroadcasted_finalities_{256};
 
-  void update_private_overlays();
+  void update_custom_overlays();
   void update_custom_overlay(CustomOverlayInfo& overlay);
   void send_block_finality_broadcast_to_custom_overlays(const BlockFinalityBroadcast& finality);
   void send_block_candidate_broadcast_to_custom_overlays(const BlockIdExt& block_id, CatchainSeqno cc_seqno,

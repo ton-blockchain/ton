@@ -2312,6 +2312,66 @@ TEST(QuicSender, RegistryIsolation) {
   });
 }
 
+TEST(QuicSender, CustomOverlayEndpoints) {
+  run_test([](TestRunner& t) -> td::actor::Task<td::Unit> {
+    auto a = co_await t.create_node("a", next_port());
+    auto b = co_await t.create_node("b", next_port());
+    td::IPAddress a_quic, b_quic;
+    a_quic.init_ipv4_port(a.ip, a.port + 1000).ensure();
+    b_quic.init_ipv4_port(b.ip, b.port + 1000).ensure();
+    using Sender = ton::quic::QuicSender;
+    using Allowlist = ton::quic::QuicServer::IpAllowlist;
+    using Adnl = ton::adnl::Adnl;
+    Adnl::QuicEndpoints to_a{{a.id, a_quic}}, to_b{{b.id, b_quic}};
+    auto update = [](TestNode& node, Adnl::QuicEndpoints endpoints, bool add) -> td::actor::Task<> {
+      auto ips =
+          co_await td::actor::ask(node.adnl, &Adnl::update_custom_quic_endpoints, node.id, std::move(endpoints), add);
+      co_await td::actor::ask(node.quic_sender, &Sender::set_custom_overlay_ips, std::move(ips));
+      co_return td::Unit{};
+    };
+
+    // Two overlays share the same route. Neither peer has a registry or cached address.
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, Allowlist{});
+    co_await update(a, to_b, true);
+    co_await update(a, to_b, true);
+    co_await update(a, to_b, false);
+    co_await update(b, to_a, true);
+    co_await td::actor::ask(b.quic_sender, &Sender::set_transport_isolation, true, Allowlist{});
+    ASSERT_EQ((co_await t.send_query(a, b, "custom")).as_slice(), td::Slice("Qcustom"));
+
+    // As with registry updates, a live connection survives while its IP remains allowed.
+    Allowlist loopback{b_quic.get_ipv4()};
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, loopback);
+    co_await update(a, to_b, false);
+    ASSERT_EQ((co_await t.send_query(a, b, "reuse")).as_slice(), td::Slice("Qreuse"));
+
+    // Evict the connection. Restoring the IP alone must not restore the removed route.
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, Allowlist{});
+    auto deadline = td::Timestamp::in(3.0);
+    while (co_await t.node_has_peer_connection(a, b.id)) {
+      ASSERT_TRUE(!deadline.is_in_past());
+      co_await td::actor::coro_sleep(td::Timestamp::in(0.01));
+    }
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, loopback);
+    auto missing = co_await t.send_query_ex(a, b, "removed", 1.0, 1024).wrap();
+    ASSERT_TRUE(missing.is_error());
+    ASSERT_EQ(missing.error().code(), ton::ErrorCode::notready);
+
+    // A public peer must also be able to dial an isolated peer using only its configured endpoint.
+    co_await td::actor::ask(b.quic_sender, &Sender::set_transport_isolation, false, Allowlist{});
+    ASSERT_EQ((co_await t.send_query(b, a, "reverse")).as_slice(), td::Slice("Qreverse"));
+
+    // A valid registry endpoint takes precedence over a stale configured port.
+    auto b_key = ton::adnl::AdnlNodeIdFull{b.key.compute_public_key()};
+    co_await td::actor::ask(a.adnl, &ton::adnl::Adnl::add_static_peer,
+                            ton::adnl::AdnlNode{b_key, make_addr_list(b.ip, b.port)});
+    to_b.at(b.id) = a_quic;
+    co_await update(a, to_b, true);
+    ASSERT_EQ((co_await t.send_query(a, b, "registry")).as_slice(), td::Slice("Qregistry"));
+    co_return td::Unit{};
+  });
+}
+
 TEST(QuicSender, NativeAdnlTransportCanResume) {
   run_test([](TestRunner& t) -> td::actor::Task<td::Unit> {
     auto node = co_await t.create_node("native-adnl", next_port());

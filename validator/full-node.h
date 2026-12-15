@@ -62,6 +62,7 @@ struct FullNodeOptions {
 struct CustomOverlayParams {
   std::string name_;
   std::vector<adnl::AdnlNodeIdShort> nodes_;
+  adnl::Adnl::QuicEndpoints quic_endpoints_;
   std::map<adnl::AdnlNodeIdShort, int> msg_senders_;
   std::set<adnl::AdnlNodeIdShort> block_senders_;
   std::set<adnl::AdnlNodeIdShort> accept_queries_;
@@ -70,7 +71,7 @@ struct CustomOverlayParams {
   bool send_queries_ = false;
 
   bool send_shard(const ShardIdFull& shard) const;
-  static CustomOverlayParams fetch(const ton_api::engine_validator_customOverlay& f);
+  static td::Result<CustomOverlayParams> fetch(const ton_api::engine_validator_customOverlay& f);
 };
 
 enum class QuerySource {

@@ -39,6 +39,7 @@ class QuicSender : public adnl::AdnlSenderEx {
 
   void set_quic_options(QuicServer::Options options);
   void set_transport_isolation(bool isolated, QuicServer::IpAllowlist ips);
+  void set_custom_overlay_ips(QuicServer::IpAllowlist ips) override;
   // Emergency lever: shed all untrusted connections and refuse new ones; trusted peers keep working.
   void set_reserved_only(bool reserved_only);
   void add_id(adnl::AdnlNodeIdShort local_id) override;
@@ -104,6 +105,9 @@ class QuicSender : public adnl::AdnlSenderEx {
   td::actor::ActorId<adnl::AdnlPeerTable> adnl_;
   td::actor::ActorId<keyring::Keyring> keyring_;
   QuicServer::Options server_options_;
+  QuicServer::IpAllowlist registry_ips_;
+  QuicServer::IpAllowlist custom_ips_;
+  void update_ip_allowlist(bool isolated);
   FloodLimits flood_limits_;
   bool reserved_only_ = false;  // emergency mode: keep only trusted/outbound connections
 

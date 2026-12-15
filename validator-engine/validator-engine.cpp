@@ -3139,7 +3139,7 @@ void ValidatorEngine::load_custom_overlays_config() {
 
   for (auto &overlay : custom_overlays_config_->overlays_) {
     td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::add_custom_overlay,
-                            ton::validator::fullnode::CustomOverlayParams::fetch(*overlay),
+                            ton::validator::fullnode::CustomOverlayParams::fetch(*overlay).ensure().move_as_ok(),
                             [](td::Result<> R) { R.ensure(); });
   }
 }
@@ -4565,18 +4565,13 @@ void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_addCustom
     return;
   }
 
-  auto &overlay = query.overlay_;
-  std::vector<ton::adnl::AdnlNodeIdShort> nodes;
-  std::map<ton::adnl::AdnlNodeIdShort, int> senders;
-  for (const auto &node : overlay->nodes_) {
-    nodes.emplace_back(node->adnl_id_);
-    if (node->msg_sender_) {
-      senders[ton::adnl::AdnlNodeIdShort{node->adnl_id_}] = node->msg_sender_priority_;
-    }
-  }
   auto params = ton::validator::fullnode::CustomOverlayParams::fetch(*query.overlay_);
+  if (params.is_error()) {
+    promise.set_value(create_control_query_error(params.move_as_error()));
+    return;
+  }
   td::actor::send_closure(
-      full_node_, &ton::validator::fullnode::FullNode::add_custom_overlay, std::move(params),
+      full_node_, &ton::validator::fullnode::FullNode::add_custom_overlay, params.move_as_ok(),
       [SelfId = actor_id(this), overlay = std::move(query.overlay_),
        promise = std::move(promise)](td::Result<> R) mutable {
         if (R.is_error()) {
