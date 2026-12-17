@@ -1,0 +1,89 @@
+name: Validator performance
+
+on:
+  pull_request:
+    branches: [master, testnet]
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - '.github/workflows/validator-performance.yml'
+      - '.gitattributes'
+      - '.gitmodules'
+      - 'assembly/**'
+      - 'benchmark/**'
+      - 'CMake/**'
+      - 'third-party/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.in'
+      - '**/*.c'
+      - '**/*.cc'
+      - '**/*.cpp'
+      - '**/*.h'
+      - '**/*.hh'
+      - '**/*.hpp'
+      - '**/*.inc'
+      - '**/*.S'
+      - '**/*.tl'
+      - '**/*.tlb'
+      - '**/*.fc'
+      - '**/*.fif'
+      - '**/*.tolk'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: ${{ vars.TON_VALIDATOR_PERF_RUNNER != '' && github.event.pull_request.draft == false }}
+    runs-on: ${{ vars.TON_VALIDATOR_PERF_RUNNER }}
+    timeout-minutes: 180
+
+    steps:
+      - name: Install build and measurement tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake build-essential clang cmake git libjemalloc-dev \
+            libtool ninja-build perl pkg-config python3 time
+
+      - name: Check out benchmark harness from the PR merge revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Check out base revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out PR revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Compare revisions
+        env:
+          CC: clang
+          CXX: clang++
+          CCACHE_DISABLE: '1'
+        run: |
+          python3 harness/benchmark/collation/compare-ci.py \
+            --base-source base --head-source head --output "$RUNNER_TEMP/validator-performance"
+
+      - name: Upload benchmark report and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: validator-performance-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validator-performance/

@@ -82,6 +82,52 @@ validation, and proof stripping all happen outside measured samples):
   --warmup 0 --iterations 1
 ```
 
+## Pull request comparison
+
+The validator performance workflow compares the exact base and head commits
+of relevant pull requests into `master` and `testnet`. It builds both revisions
+in Release mode on the same runner and reuses one base-generated corpus per
+workload. Each corpus uses 100,000 accounts and 128 TON or jetton transfers.
+The workflow measures collation and both validation modes in three rounds with
+fresh processes and alternating base and head order. Each process uses one
+scheduler thread, two warmups, and five measured iterations.
+
+Open the workflow run from the PR check to see the comparison. Each timing is
+the median of the process medians. Peak RSS is the highest process resident
+memory across the rounds, including corpus loading and warmup. The size metric is
+the unstripped Release `validator-engine` file size. Each collation process checks
+the replayed and first measured successor state roots against the corpus. The
+report also checks gas use and transaction count for every measured collation.
+Performance changes are informational, with a 5% threshold for highlighting.
+Build, benchmark, or correctness failures fail the check. The workflow artifact
+contains the report, results, and logs.
+
+Set `TON_VALIDATOR_PERF_RUNNER` under **Settings → Secrets and variables → Actions
+→ Variables** to the label of a dedicated Linux x86-64 runner. The benchmark job
+is skipped while the variable is unset. The workflow installs build tools with
+`sudo apt-get`. Use Ubuntu 26.04 or prepare an Ubuntu 24.04 runner with Clang 21
+or newer available as `clang` and `clang++`.
+[GitHub Actions configuration variables](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables)
+
+The job builds and runs code from PRs, including forks. A GitHub-hosted larger
+runner without private network access can provide an isolated runner for the job.
+For dedicated physical hardware, use an isolated single-job runner with no access
+to private networks or repository secrets and rebuild its environment after every
+job. Reserve the measurement host for the benchmark while it runs.
+[GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/secure-use)
+
+To reproduce the comparison locally on Linux, prepare two checkouts with their
+recursive submodules initialized. Install Clang, CMake, Ninja, GNU Make,
+Autoconf, Automake, Libtool, Perl, Jemalloc development headers, Git, Python 3.10+,
+and GNU `time` at `/usr/bin/time`. From a checkout with the comparison script,
+run the following command with a fresh output directory.
+
+```sh
+CC=clang CXX=clang++ python3 benchmark/collation/compare-ci.py \
+  --base-source /path/to/base --head-source /path/to/head \
+  --output /tmp/ton-validator-perf
+```
+
 ## CPU profiles
 
 On macOS, wrap a resident, high-iteration process with Time Profiler; use a
