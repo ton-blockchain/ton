@@ -603,6 +603,11 @@ class TestRunner : public td::actor::Actor {
     td::actor::send_closure(node.network_manager, &ton::adnl::AdnlNetworkManager::add_self_addr, addr,
                             std::move(cat_mask), 0);
 
+    // collect() asks the UDP server itself, so its FD listener is queued for
+    // polling before a short QUIC exchange can finish and stop the scheduler.
+    ton::metrics::Sink sink;
+    co_await td::actor::ask(node.network_manager, &ton::adnl::AdnlNetworkManager::collect, ton::metrics::Context{sink});
+
     co_await td::actor::ask(node.keyring, &ton::keyring::Keyring::add_key, node.key, true);
 
     auto addr_list = make_addr_list(ip, port);
@@ -5737,6 +5742,10 @@ int main(int argc, char* argv[]) {
                [](td::Slice arg) { g_config.timeout = td::to_double(arg); });
   p.add_option('f', "filter", "run only tests matching filter",
                [](td::Slice arg) { td::TestsRunner::get_default().add_substr_filter(arg.str()); });
+  p.add_option('\0', "include-test", "include an exact test name (repeatable)",
+               [](td::Slice arg) { td::TestsRunner::get_default().add_test_filter(arg.str(), true); });
+  p.add_option('\0', "exclude-test", "exclude an exact test name (repeatable)",
+               [](td::Slice arg) { td::TestsRunner::get_default().add_test_filter(arg.str(), false); });
   p.add_checked_option('N', "nodes", "large scale test: number of nodes (default 5, 0 to skip)", [](td::Slice arg) {
     TRY_RESULT(v, td::to_integer_safe<int>(arg));
     g_config.large_nodes = v;

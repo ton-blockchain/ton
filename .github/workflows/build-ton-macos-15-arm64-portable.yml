@@ -83,11 +83,10 @@ jobs:
         with:
           cmake-version: '4.5.1'
 
-      - name: Run Tests
-        run: |
-          ctest --version
-          cd build
-          ctest --output-on-failure --timeout 1800
+      - name: Run CTest and publish timings
+        uses: ./.github/actions/ctest
+        with:
+          variant: macos-15-arm64-portable
 
       - name: Upload artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
