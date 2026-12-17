@@ -1,24 +1,36 @@
-# Tests execution
-TON contains multiple unit-tests, that facilitate detection of erroneous blockchain behaviour on each commit.
-## Build tests
-Go inside the build directory and, if you use ninja, build the tests using the following command:
+# Running TON tests
 
-```ninja test-ed25519 test-bigint test-vm test-fift test-cells test-smartcont test-net test-tdactor test-tdutils test-tonlib-offline test-adnl test-dht test-catchain test-fec test-tddb test-db test-validator-session-state```
+## Build and run
 
-For more details on how to build TON artifacts, please refer to any of Github actions.
+From a configured native build directory, build the test executables and the tools used by the compiler tests.
 
-For cmake use:
+```sh
+cmake --build . --target all-tests fift func tolk
+ctest --parallel 3 --output-on-failure --timeout 1800
+```
 
-```cmake --build . --target test-ed25519 test-bigint test-vm test-fift test-cells test-smartcont test-net test-tdactor test-tdutils test-tonlib-offline test-adnl test-dht test-catchain test-fec test-tddb test-db test-validator-session-state```
+If the build directory is outside the checkout, set `TOLK_STDLIB` to the absolute path of `crypto/smartcont/tolk-stdlib` in the checkout.
 
-## Run tests
-Go inside the build directory and with ninja execute:
+## Select a group
 
-```ninja test```
+CTest splits `test-db`, `test-quic-sender` and `test-tdutils` into correctness and stress groups. The default run includes both. Each group has a suite label and a workload label.
 
-with ctest:
+| Selection | Command |
+| --- | --- |
+| List the groups in one suite | `ctest -N -L '^test-db$'` |
+| Run only the three correctness groups | `ctest -j 3 -L '^correctness$'` |
+| Run everything except the stress groups | `ctest -j 3 -LE '^stress$'` |
+| Run all stress groups | `ctest -j 3 -L '^stress$'` |
+| Run one group | `ctest -V -R '^test-quic-sender-restart$'` |
 
-```ctest```
+The three binaries still run their full suites when invoked directly. Repeated `--include-test` arguments select a union of exact case names. `--exclude-test` removes exact names. The existing substring filters still apply, including CTest's case-sensitive `--filter -Bench` for `test-db`.
 
-## Integration of tests into CI
-Most relevant GitHub actions include the step ```Run tests``` that executes the tests. If any of tests fails, the action will be interrupted and no artifacts will be provided.
+To move a slow case into a stress group, add its exact name to `test/db-tests.cmake`, `test/net/quic-sender-tests.cmake` or `test/tdutils-tests.cmake`. CMake rejects duplicate assignments and puts every remaining case in the correctness group. Reserve separate port ranges for new QUIC groups, including the QUIC offset of 1000.
+
+## Parallel execution and timings
+
+Use one CTest invocation per build directory. CTest coordinates CPU-intensive groups and gives each split group and regression test a private `test-work/<name>/` directory. CMake seeds the regression directories from `test/regression-tests.ans`. New answers and caches stay in the build tree. Review any new answers there before updating the source fixture.
+
+Each isolated runner writes `case-times.tsv` with the case name, elapsed seconds and outcome. These durations use the unadjusted clock, including when tests advance simulated time.
+
+Linux and macOS CI jobs publish a summary and a `ctest-*` artifact containing JUnit results and `history.json`. The report compares each duration with the median of up to nine prior successful runs for the same runner image and build variant. The artifact includes individual case timings, while the summary shows the 20 slowest cases and all CTest entries. Failed runs publish available results without updating the baseline. History starts fresh on a cache miss.

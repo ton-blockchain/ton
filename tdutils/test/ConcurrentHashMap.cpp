@@ -245,23 +245,25 @@ class HashMapBenchmark : public td::Benchmark {
   }
 };
 
-template <class HashMap>
-static void bench_hash_map() {
-  td::bench(HashMapBenchmark<HashMap>(16));
-  td::bench(HashMapBenchmark<HashMap>(1));
-}
-
-TEST(ConcurrentHashMap, Benchmark) {
-  bench_hash_map<td::ConcurrentHashMap<int, int>>();
-  bench_hash_map<td::ArrayHashMap<int, int>>();
-  bench_hash_map<td::ConcurrentHashMapSpinlock<int, int>>();
-  bench_hash_map<td::ConcurrentHashMapMutex<int, int>>();
+static void bench_hash_maps(size_t threads_n) {
+  td::bench(HashMapBenchmark<td::ConcurrentHashMap<int, int>>(threads_n));
+  td::bench(HashMapBenchmark<td::ArrayHashMap<int, int>>(threads_n));
+  td::bench(HashMapBenchmark<td::ConcurrentHashMapSpinlock<int, int>>(threads_n));
+  td::bench(HashMapBenchmark<td::ConcurrentHashMapMutex<int, int>>(threads_n));
 #if TD_WITH_LIBCUCKOO
-  bench_hash_map<td::ConcurrentHashMapLibcuckoo<int, int>>();
+  td::bench(HashMapBenchmark<td::ConcurrentHashMapLibcuckoo<int, int>>(threads_n));
 #endif
 #if TD_WITH_JUNCTION
-  bench_hash_map<td::ConcurrentHashMapJunction<int, int>>();
+  td::bench(HashMapBenchmark<td::ConcurrentHashMapJunction<int, int>>(threads_n));
 #endif
+}
+
+TEST(ConcurrentHashMap, BenchmarkThreaded) {
+  bench_hash_maps(16);
+}
+
+TEST(ConcurrentHashMap, BenchmarkSingleThread) {
+  bench_hash_maps(1);
 }
 
 #endif

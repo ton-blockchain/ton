@@ -16,6 +16,7 @@
 
     Copyright 2017-2020 Telegram Systems LLP
 */
+#include <atomic>
 #include <barrier>
 #include <latch>
 #include <map>
@@ -93,7 +94,14 @@ class ActorExecutor : public vm::DynamicBagOfCellsDb::AsyncExecutor {
     }
   };
 
+  void wait_idle() {
+    while (auto pending = pending_.load()) {
+      pending_.wait(pending);
+    }
+  }
+
   void execute_async(std::function<void()> f) override {
+    f = track(std::move(f));
     class Runner : public td::actor::Actor {
      public:
       explicit Runner(std::function<void()> f) : f_(std::move(f)) {
@@ -115,6 +123,7 @@ class ActorExecutor : public vm::DynamicBagOfCellsDb::AsyncExecutor {
   }
 
   void execute_sync(std::function<void()> f) override {
+    f = track(std::move(f));
     auto context = td::actor::SchedulerContext::get_ptr();
     if (context) {
       td::actor::send_closure(worker_, &Worker::execute_sync, std::move(f));
@@ -124,6 +133,20 @@ class ActorExecutor : public vm::DynamicBagOfCellsDb::AsyncExecutor {
   }
 
  private:
+  // A completion callback can wake the test while its caller still owns a
+  // RocksDB snapshot. Release all captures before allowing a database reopen.
+  std::function<void()> track(std::function<void()> f) {
+    ++pending_;
+    return [this, f = std::move(f)]() mutable {
+      f();
+      f = {};
+      if (--pending_ == 0) {
+        pending_.notify_all();
+      }
+    };
+  }
+
+  std::atomic<size_t> pending_{0};
   size_t tn_;
   td::actor::Scheduler scheduler_{{tn_}, false, td::actor::Scheduler::Paused};
   td::actor::ActorOwn<Worker> worker_;
@@ -283,15 +306,14 @@ void bench_threaded(F &&f) {
       n *= num_threads;
       std::vector<td::thread> threads;
       for (int i = 0; i < num_threads; i++) {
-        threads.emplace_back([&]() mutable {
+        threads.emplace_back([&] {
           auto bench = f_();
           while (true) {
-            i = task_i.fetch_add(chunk_size, std::memory_order_relaxed);
-            auto i_end = std::min(n, i + chunk_size);
-            if (i > n) {
+            auto begin = task_i.fetch_add(chunk_size, std::memory_order_relaxed);
+            if (begin >= n) {
               break;
             }
-            bench.run(i_end - i);
+            bench.run(std::min(chunk_size, n - begin));
           }
         });
       }
@@ -1402,13 +1424,11 @@ struct DB {
 thread_local const std::string *current_boc_rocksdb_path = nullptr;
 
 struct BocOptions {
-  using AsyncExecutor = DynamicBagOfCellsDb::AsyncExecutor;
-
   using CreateInMemoryOptions = DynamicBagOfCellsDb::CreateInMemoryOptions;
   using CreateV1Options = DynamicBagOfCellsDb::CreateV1Options;
   using CreateV2Options = DynamicBagOfCellsDb::CreateV2Options;
 
-  std::shared_ptr<AsyncExecutor> async_executor;
+  std::shared_ptr<ActorExecutor> async_executor;
   struct KvOptions {
     enum KvType { InMemory, RocksDb } kv_type{InMemory};
     bool experimental{false};
@@ -1538,7 +1558,7 @@ struct BocOptions {
         });
       });
       latch.wait();
-      async_executor->execute_sync([&] {});
+      async_executor->wait_idle();
       res.ensure();
     } else {
       dboc.prepare_commit(std::move(hint));
@@ -1605,8 +1625,14 @@ struct BocOptions {
   }
 };
 
+struct BocTestMatrix {
+  std::vector<std::pair<int, int>> compress_depth_ranges = {{0, 5}, {5, 5}, {0, 0}};
+  std::vector<bool> has_executor_options = {false, true};
+  bool only_v2 = false;
+};
+
 template <class F>
-void with_all_boc_options(F &&f, size_t tests_n, bool only_v2 = false) {
+void with_all_boc_options(F &&f, size_t tests_n, const BocTestMatrix &matrix = {}) {
   LOG(INFO) << "Test dynamic boc";
   auto counter = [] { return td::NamedThreadSafeCounter::get_default().get_counter("DataCell").sum(); };
   std::map<std::string, std::vector<std::pair<td::int64, std::string>>> benches;
@@ -1657,12 +1683,10 @@ void with_all_boc_options(F &&f, size_t tests_n, bool only_v2 = false) {
       BocOptions::KvOptions{
           .kv_type = BocOptions::KvOptions::RocksDb, .experimental = false, .cache_size = size_t{128 << 20}},
   };
-  std::vector<std::pair<int, int>> compress_depth_ranges = {{0, 5}, {5, 5}, {0, 0}};
-  std::vector<bool> has_executor_options = {false, true};
-  for (auto compress_depth_range : compress_depth_ranges) {
+  for (auto compress_depth_range : matrix.compress_depth_ranges) {
     for (auto kv_options : kv_options_list) {
-      for (bool has_executor : has_executor_options) {
-        std::shared_ptr<DynamicBagOfCellsDb::AsyncExecutor> executor;
+      for (bool has_executor : matrix.has_executor_options) {
+        std::shared_ptr<ActorExecutor> executor;
         if (has_executor) {
           executor = std::make_shared<ActorExecutor>(
               4);  // 4 - to compare V1 and V2, because V1 has parallel_load = 4 by default
@@ -1676,7 +1700,7 @@ void with_all_boc_options(F &&f, size_t tests_n, bool only_v2 = false) {
             .compress_depth_range = compress_depth_range,
         });
 
-        if (!only_v2) {
+        if (!matrix.only_v2) {
           // V1
           run({.async_executor = executor,
                .kv_options = kv_options,
@@ -1692,7 +1716,7 @@ void with_all_boc_options(F &&f, size_t tests_n, bool only_v2 = false) {
              .compress_depth_range = compress_depth_range});
 
         // InMemory
-        if (compress_depth_range.second == 0 && !only_v2) {
+        if (compress_depth_range.second == 0 && !matrix.only_v2) {
           for (auto use_arena : {false, true}) {
             for (auto less_memory : {false, true}) {
               run({.async_executor = executor,
@@ -1765,9 +1789,22 @@ DynamicBagOfCellsDb::Stats test_dynamic_boc(BocOptions options) {
   return stats;
 }
 
-TEST(TonDb, DynamicBoc) {
-  with_all_boc_options(test_dynamic_boc, 1);
-};
+TEST(TonDb, DynamicBocRandomCompression) {
+  with_all_boc_options(test_dynamic_boc, 1, {.compress_depth_ranges = {{0, 5}}});
+}
+
+TEST(TonDb, DynamicBocFixedCompression) {
+  with_all_boc_options(test_dynamic_boc, 1, {.compress_depth_ranges = {{5, 5}}});
+}
+
+// Uncompressed runs also exercise all four in-memory variants, so split them by executor.
+TEST(TonDb, DynamicBocUncompressedThreads) {
+  with_all_boc_options(test_dynamic_boc, 1, {.compress_depth_ranges = {{0, 0}}, .has_executor_options = {false}});
+}
+
+TEST(TonDb, DynamicBocUncompressedActors) {
+  with_all_boc_options(test_dynamic_boc, 1, {.compress_depth_ranges = {{0, 0}}, .has_executor_options = {true}});
+}
 
 DynamicBagOfCellsDb::Stats test_dynamic_boc2(BocOptions options) {
   auto &rnd = options.rnd;
@@ -2020,7 +2057,7 @@ DynamicBagOfCellsDb::Stats test_dynamic_boc_hint(BocOptions options) {
 }
 
 TEST(TonDb, DynamicBocHint) {
-  with_all_boc_options(test_dynamic_boc_hint, 50, /* only_v2 = */ true);
+  with_all_boc_options(test_dynamic_boc_hint, 50, {.only_v2 = true});
 }
 
 template <class BocDeserializerT>
