@@ -818,6 +818,9 @@ int exec_lshift(VmState* st, bool quiet) {
   td::RefInt256 result;
   if (st->get_global_version() >= 13 && (shift < 0 || shift > 1023 || !a->is_valid())) {
     result = td::nan_refint();
+  } else if (st->get_global_version() >= 18 && a->sgn() == 0) {
+    // 0 * 2^y = 0 for any 0 <= y <= 1023 (before TVM 18, shifts by 260..1023 overflowed)
+    result = std::move(a);
   } else {
     result = std::move(a) << (int)shift;
   }
