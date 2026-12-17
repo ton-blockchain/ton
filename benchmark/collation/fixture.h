@@ -17,6 +17,8 @@
 
 namespace bench::collation {
 
+inline constexpr int kBenchmarkGlobalVersion = 18;
+
 // Externals injected into the measured block.  Both workloads use the very same
 // account state; only the signed Wallet V5 payload differs.
 enum class Workload {

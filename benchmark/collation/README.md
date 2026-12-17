@@ -15,11 +15,11 @@ not a validator-engine, database, or networking benchmark.
 ```
 
 Both are zero-config. `run-cpp.sh` (re)builds the benchmark incrementally,
-generates the default corpus in `cmake-build-bench/` on first use (one-time,
+generates the default corpus in `cmake-build-bench/collation-corpus/` on first use (one-time,
 several minutes), measures collation, collated-data validation, and
 preloaded-state validation in three separate processes, and ends with a table
 of arithmetic means (ms/block, us/tx, tx/s). `run-go.sh` clones xssnick/gton's
-`validator` branch into a sibling `gton-validator` checkout if missing,
+`master` branch into a sibling `gton-validator` checkout if missing,
 fetches it on each run, installs the vendored test harness into a temporary
 copy of that revision (never touching the checkout or corpus), runs a
 correctness gate plus the same three series, and prints the same table —
@@ -34,13 +34,17 @@ Everything else is opt-in (`--help`):
   transactions per transfer; `transfer`: plain non-bounceable W5 -> W5 TON
   transfers, two transactions per transfer. Both build the identical
   1M-account state and differ only in the signed externals; the transfer
-  corpus gets a `-transfer` name suffix. The flag only selects which corpus is
+  corpus gets a `transfer-` name prefix. The flag only selects which corpus is
   generated — measured runs read the workload back from `meta.json`, and the
   per-block transaction count in the tables adjusts automatically.
 - `--parallel N` — multi-core profile: C++ runs N scheduler threads with
   parallel account validation (its collation stays serial); Go runs with
   `GOMAXPROCS=N`, enabling gton's parallel collation and lane-parallel
   validation. Default 1 — the single-core CPU-efficiency headline.
+- `--signature-cache` (run-cpp.sh) — enable Ed25519 signature caches for
+  collation and validation (off by default).
+- `--candidate-input raw|roots` (run-cpp.sh) — decode the candidate BoCs
+  during each validation (`raw`, default) or once before warmup (`roots`).
 - `--binary PATH` (run-cpp.sh) — benchmark another tree's executable on the
   same corpus for A/B runs; alternate the launch order across rounds, since
   outer fresh-process repetition is the control for machine drift.
@@ -107,7 +111,7 @@ internal messages, no neighbors or top blocks, an empty out queue, and full
 collated data. Every artifact records byte size, SHA256, and per-occurrence
 root hashes; each file is deserialized independently so equal hashes never
 become a global hash-to-cell association. Fixture preparation canonicalizes
-raw full-shard `ShardIdent` prefixes, stages ConfigParam 19 in the
+raw full-shard `ShardIdent` prefixes, stages ConfigParams 8 and 19 in the
 configuration smart contract, and advances the masterchain through a real
 key-block transition, so a fresh gton tracker can bootstrap from the corpus
 alone (global ID `-777`).

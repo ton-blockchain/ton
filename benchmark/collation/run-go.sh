@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 TON_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
-DEFAULT_GTON_REF=origin/validator
+DEFAULT_GTON_REF=origin/master
 DEFAULT_GTON_REPO=https://github.com/xssnick/gton
 DEFAULT_GTON_DIR=$(cd -- "$TON_ROOT/.." && pwd -P)/gton-validator
 HARNESS="$SCRIPT_DIR/gton/bench_disk_corpus_test.go"
@@ -27,7 +27,7 @@ Usage: benchmark/collation/run-go.sh [options]
 Run gton's shared-corpus correctness gate and collation/validation benchmarks
 without modifying the source checkout. With no options it uses the same
 default corpus as run-cpp.sh (generating it if missing) and the head of gton's
-validator branch (cloning and fetching the checkout automatically).
+master branch (cloning and fetching the checkout automatically).
 
 Options (all optional):
   --corpus DIR       Strict v1 shared disk corpus (default: the run-cpp.sh corpus)
@@ -35,7 +35,7 @@ Options (all optional):
                      only selects which corpus is generated, the harness reads the workload from its manifest
   --gton-dir DIR     Local xssnick/gton checkout (default: sibling gton-validator,
                      cloned automatically if missing)
-  --gton-ref REF     Commit/ref to archive (default: origin/validator, fetched on
+  --gton-ref REF     Commit/ref to archive (default: origin/master, fetched on
                      each run; pass a commit hash to pin a revision)
   --iterations N     Measured repetitions per benchmark process (default: 15)
   --parallel N       Run with GOMAXPROCS=N (default: 1, the single-core headline)
@@ -105,16 +105,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$workload" == "jetton" || "$workload" == "transfer" ]] || die "--workload must be jetton or transfer"
-corpus_suffix=
-[[ "$workload" == "jetton" ]] || corpus_suffix="-$workload"
 if [[ -z "$corpus_dir" ]]; then
-  corpus_dir=$TON_ROOT/cmake-build-bench/collation-corpus${corpus_suffix}-${accounts}x${transfers}
+  corpus_dir=$TON_ROOT/cmake-build-bench/collation-corpus/$workload-${accounts}x${transfers}
   if [[ ! -d "$corpus_dir" ]]; then
     cpp_binary=$TON_ROOT/cmake-build-bench/benchmark/collation/collation-validation-bench
     [[ -x "$cpp_binary" ]] ||
       die "default corpus is missing; run benchmark/collation/run-cpp.sh once or pass --corpus DIR"
     echo "run-go: generating corpus at $corpus_dir (one-time, several minutes at ${accounts}x${transfers})..."
-    "$cpp_binary" --corpus-out "$corpus_dir" --mode validate --workload "$workload" \
+    "$cpp_binary" --corpus-out "$corpus_dir" --mode validate --candidate-input raw --workload "$workload" \
       --accounts "$accounts" --transfers "$transfers" --warmup 0 --iterations 1
   fi
 fi
@@ -132,15 +130,15 @@ corpus_dir=$(cd -- "$corpus_dir" && pwd -P)
   die "corpus lacks meta.json or manifest.sha256: $corpus_dir"
 
 if [[ ! -d "$gton_dir" && "$gton_dir" == "$DEFAULT_GTON_DIR" ]]; then
-  echo "run-go: cloning $DEFAULT_GTON_REPO (validator branch) into $gton_dir (one-time)..."
-  git clone --branch validator "$DEFAULT_GTON_REPO" "$gton_dir"
+  echo "run-go: cloning $DEFAULT_GTON_REPO (master branch) into $gton_dir (one-time)..."
+  git clone --branch master "$DEFAULT_GTON_REPO" "$gton_dir"
 fi
 [[ -d "$gton_dir" ]] || die "gton checkout does not exist: $gton_dir"
 gton_dir=$(cd -- "$gton_dir" && pwd -P)
 git -C "$gton_dir" rev-parse --git-dir >/dev/null 2>&1 || die "not a gton git checkout: $gton_dir"
 if [[ "$gton_ref" == "$DEFAULT_GTON_REF" ]]; then
-  git -C "$gton_dir" fetch --quiet origin validator ||
-    echo "run-go: fetch failed, using the locally known origin/validator" >&2
+  git -C "$gton_dir" fetch --quiet origin master ||
+    echo "run-go: fetch failed, using the locally known origin/master" >&2
 fi
 gton_commit=$(git -C "$gton_dir" rev-parse --verify "${gton_ref}^{commit}") ||
   die "gton ref is unavailable locally: $gton_ref"
