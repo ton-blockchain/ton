@@ -1,4 +1,4 @@
-#/bin/bash
+#!/bin/bash
 
 #sudo apt-get update
 #sudo apt-get install -y build-essential git cmake ninja-build automake libtool texinfo autoconf libc++-dev libc++abi-dev
@@ -23,28 +23,13 @@ if [ "$with_ccache" = true ]; then
   test $? -eq 0 || { echo "ccache not installed"; exit 1; }
 else
   export CCACHE_DISABLE=1
-  rm -rf ~/.ccache
 fi
 
-if [ ! -d "build" ]; then
-  mkdir build
-  cd build
-else
-  cd build || exit
-  rm -rf .ninja* CMakeCache.txt
-fi
+mkdir -p build && cd build || exit 1
 
-CMAKE_EXTRA_ARGS=()
-# Leave TON_ARCH unset to use the CMake default (native), independently of ccache.
-if [ -n "${TON_ARCH}" ]; then
-  CMAKE_EXTRA_ARGS+=("-DTON_ARCH=${TON_ARCH}")
-fi
-
-cmake -GNinja .. \
--DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
--DPORTABLE=1 \
--DCMAKE_BUILD_TYPE=Release \
-"${CMAKE_EXTRA_ARGS[@]}"
+bash ../assembly/native/configure-ubuntu.sh \
+-DPORTABLE=ON -DTON_USE_JEMALLOC=OFF -DTON_WERROR_BUILD=OFF \
+-DTON_ARCH="${TON_ARCH:-native}"
 
 
 test $? -eq 0 || { echo "Can't configure ton"; exit 1; }
@@ -73,10 +58,10 @@ cd ..
 if [ "$with_artifacts" = true ]; then
   rm -rf artifacts
   mkdir artifacts
-  mv build/tonlib/libtonlibjson.so.0.5 build/tonlib/libtonlibjson.so
+  cp build/tonlib/libtonlibjson.so.0.5 artifacts/libtonlibjson.so || exit 1
   cp build/crypto/fift build/crypto/tlbc build/crypto/func build/tolk/tolk build/crypto/create-state build/blockchain-explorer/blockchain-explorer \
      build/validator-engine-console/validator-engine-console build/tonlib/tonlib-cli build/utils/proxy-liteserver \
-     build/tonlib/libtonlibjson.so build/http/http-proxy \
+     build/http/http-proxy \
      build/dht-server/dht-server build/lite-client/lite-client build/validator-engine/validator-engine \
      build/utils/generate-random-id build/utils/json2tlo build/emulator/libemulator.so \
      build/dht/dht-ping-servers build/dht/dht-resolve \

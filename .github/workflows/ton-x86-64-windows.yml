@@ -65,10 +65,11 @@ jobs:
             exit /b 0
           )
 
-#      - name: Run Tests
-#        run: |
-#          cd build
-#          ctest -C Release --output-on-failure -E "test-bigint" --timeout 1800
+      - name: Run CTest smoke tests
+        working-directory: build
+        run: >-
+          ctest -C Release --output-on-failure --no-tests=error --timeout 120
+          -R "^(test-ed25519|test-boc-compression|plumtree-graph-sim(-simple)?-smoke)$"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
