@@ -234,7 +234,10 @@ std::set<td::uint32> AdnlPeerTableImpl::update_custom_quic_endpoints(AdnlNodeIdS
     } else {
       auto [begin, end] = custom_quic_endpoints_.equal_range(path);
       auto it = std::find_if(begin, end, [&](const auto &entry) { return entry.second == endpoint; });
-      CHECK(it != end);
+      if (it == end) {
+        LOG(WARNING) << "Removing unknown custom QUIC endpoint " << local_id << " -> " << peer_id << " " << endpoint;
+        continue;
+      }
       custom_quic_endpoints_.erase(it);
     }
   }
