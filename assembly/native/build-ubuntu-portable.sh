@@ -27,12 +27,22 @@ fi
 
 mkdir -p build && cd build || exit 1
 
-bash ../assembly/native/configure-ubuntu.sh \
--DPORTABLE=ON -DTON_USE_JEMALLOC=OFF -DTON_WERROR_BUILD=OFF \
--DTON_ARCH="${TON_ARCH:-native}"
-
-
-test $? -eq 0 || { echo "Can't configure ton"; exit 1; }
+cmake_args=(
+  -GNinja
+  -DCMAKE_C_COMPILER=clang-22
+  -DCMAKE_CXX_COMPILER=clang++-22
+  -DCMAKE_BUILD_TYPE:STRING=Release
+  -DPORTABLE=ON
+  -DTON_USE_JEMALLOC=OFF
+  -DTON_WERROR_BUILD=OFF
+  -DTON_ARCH="${TON_ARCH:-native}"
+  ..
+)
+cmake "${cmake_args[@]}" || exit 1
+# CMake may discard the configure arguments when switching a cached compiler.
+if ! grep -qx 'CMAKE_BUILD_TYPE:STRING=Release' CMakeCache.txt; then
+  cmake "${cmake_args[@]}" || exit 1
+fi
 
 if [ "$with_tests" = true ]; then
 ninja fift func tolk tonlib tonlibjson tonlib-cli \
