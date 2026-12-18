@@ -24,6 +24,7 @@
 #include "vm/cellslice.h"
 #include "vm/cp0.h"
 #include "vm/memo.h"
+#include "vm/tonops.h"
 #include "vm/vm.h"
 
 #include "GenericAccount.h"
@@ -249,6 +250,10 @@ SmartContract::Answer run_smartcont(SmartContract::State state, td::Ref<vm::Stac
                                     vm::GasLimits gas, bool ignore_chksig, td::Ref<vm::Cell> libraries,
                                     int vm_log_verbosity, bool debug_enabled,
                                     std::shared_ptr<const block::Config> config) {
+  int global_version = config ? config->get_global_version() : SUPPORTED_VERSION;
+  if (auto status = vm::check_crypto_support(global_version); status.is_error()) {
+    return make_error_answer(state, ~static_cast<td::int32>(vm::Excno::fatal), status.message());
+  }
   auto gas_credit = gas.gas_credit;
   vm::init_vm(debug_enabled).ensure();
   vm::DictionaryBase::get_empty_dictionary();
@@ -281,7 +286,6 @@ SmartContract::Answer run_smartcont(SmartContract::State state, td::Ref<vm::Stac
     stack->dump(os, 2);
     LOG(DEBUG) << "VM stack:\n" << os.str();
   }
-  int global_version = config ? config->get_global_version() : SUPPORTED_VERSION;
   vm::VmState vm{state.code, global_version, std::move(stack), gas, 1, state.data, log};
   vm.set_c7(std::move(c7));
   vm.set_chksig_always_succeed(ignore_chksig);
@@ -308,6 +312,7 @@ SmartContract::Answer run_smartcont(SmartContract::State state, td::Ref<vm::Stac
     logger.res.append(message ? message : "unknown exception");
     logger.res.push_back('\n');
   };
+  res.vm_started = true;
   try {
     res.code = ~vm.run();
   } catch (const vm::VmError& err) {

@@ -7,6 +7,7 @@ set(TON_CRYPTO_CORE_SOURCE
   common/bitstring.cpp
   common/util.cpp
   openssl/bignum.cpp
+  openssl/mldsa.cpp
   openssl/residue.cpp
   openssl/rand.cpp
   vm/boc.cpp
@@ -26,6 +27,7 @@ set(TON_CRYPTO_CORE_SOURCE
 
   openssl/bignum.h
   openssl/digest.hpp
+  openssl/mldsa.h
   openssl/rand.hpp
   openssl/residue.h
 

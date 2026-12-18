@@ -43,6 +43,7 @@ class SmartContract : public td::CntObject {
     SmartContract::State new_state;
     bool accepted;
     bool success;
+    bool vm_started{false};  // Distinguish setup failures from TVM exit codes.
     td::Ref<vm::Stack> stack;
     td::Ref<vm::Cell> actions;
     td::int32 code;

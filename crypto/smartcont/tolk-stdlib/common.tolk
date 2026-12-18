@@ -680,6 +680,14 @@ fun cell.hashEqual(self, another: cell): bool
 fun isSignatureValid(hash: uint256, signature: slice, publicKey: uint256): bool
     asm "CHKSIGNU"
 
+/// Checks a pure ML-DSA-44 signature on the 32-byte big-endian `hash` with an empty context (TVM 19).
+/// `signature` (2420 bytes) and `publicKey` (1312 bytes) are raw FIPS 204 encodings.
+/// Each is a chain of ordinary cells: 127 bytes and one ref per non-final cell, no refs in the last.
+/// A malformed chain throws cell underflow. An invalid signature returns false.
+@pure
+fun isMLDSA44SignatureValid(hash: uint256, signature: cell, publicKey: cell): bool
+    asm "MLDSA44_CHKSIGNU"
+
 /// Checks an Ed25519 signature where the signed message is the data bytes of slice `data`.
 /// References of `data` are ignored.
 /// If the bit length of `data` is not divisible by eight, throws a cell underflow exception.

@@ -16,6 +16,7 @@
 
     Copyright 2017-2020 Telegram Systems LLP
 */
+#include <algorithm>
 #include <functional>
 #include <sodium.h>
 
@@ -24,6 +25,7 @@
 #include "crypto/ellcurve/p256.h"
 #include "crypto/ellcurve/secp256k1.h"
 #include "openssl/digest.hpp"
+#include "openssl/mldsa.h"
 #include "vm/Hasher.h"
 #include "vm/boc.h"
 #include "vm/dict.h"
@@ -801,6 +803,48 @@ int exec_ed25519_check_signature(VmState* st, bool from_slice) {
   return 0;
 }
 
+namespace {
+
+constexpr int mldsa44_version = 19;
+
+void load_mldsa44_bytes(Ref<Cell> cell, td::MutableSlice out) {
+  // Bound traversal by the expected size, and charge each load through the TVM.
+  // Inspect exotic cells directly so a library reference cannot stand in for a chunk.
+  while (!out.empty()) {
+    auto cs = load_cell_slice_special(cell);
+    auto bytes = std::min<std::size_t>(out.size(), 127);
+    unsigned refs = out.size() > bytes ? 1 : 0;
+    if (cs.is_special() || cs.size() != bytes * 8 || cs.size_refs() != refs || !cs.fetch_bytes(out.substr(0, bytes))) {
+      throw VmError{Excno::cell_und, "invalid ML-DSA-44 cell chain"};
+    }
+    out.remove_prefix(bytes);
+    if (refs) {
+      cell = cs.fetch_ref();
+    }
+  }
+}
+
+}  // namespace
+
+int exec_mldsa44_chksignu(VmState* st) {
+  VM_LOG(st) << "execute MLDSA44_CHKSIGNU";
+  Stack& stack = st->get_stack();
+  stack.check_underflow(3);
+  auto key_cell = stack.pop_cell();
+  auto signature_cell = stack.pop_cell();
+  unsigned char hash[32];
+  if (!stack.pop_int()->export_bytes(hash, sizeof(hash), false)) {
+    throw VmError{Excno::range_chk, "data hash must fit in an unsigned 256-bit integer"};
+  }
+  td::mldsa44::Signature signature;
+  td::mldsa44::PublicKey key;
+  load_mldsa44_bytes(std::move(signature_cell), {signature.data(), signature.size()});
+  load_mldsa44_bytes(std::move(key_cell), {key.data(), key.size()});
+  st->register_chksgn_call();
+  stack.push_bool(td::mldsa44::verify({hash, sizeof(hash)}, signature, key) || st->get_chksig_always_succeed());
+  return 0;
+}
+
 int exec_ecrecover(VmState* st) {
   VM_LOG(st) << "execute ECRECOVER";
   Stack& stack = st->get_stack();
@@ -1433,6 +1477,13 @@ int exec_bls_push_r(VmState* st) {
   return 0;
 }
 
+td::Status check_crypto_support(int global_version) {
+  if (global_version >= mldsa44_version && !td::mldsa44::is_available()) {
+    return td::Status::Error("OpenSSL ML-DSA-44 verification is unavailable");
+  }
+  return td::Status::OK();
+}
+
 void register_ton_crypto_ops(OpcodeTable& cp0) {
   using namespace std::placeholders;
   cp0.insert(OpcodeInstr::mksimple(0xf900, 16, "HASHCU", std::bind(exec_compute_hash, _1, 0)))
@@ -1450,6 +1501,8 @@ void register_ton_crypto_ops(OpcodeTable& cp0) {
       .insert(OpcodeInstr::mksimple(0xf915, 16, "P256_CHKSIGNS", std::bind(exec_p256_chksign, _1, true))
                   ->require_version(4))
       .insert(OpcodeInstr::mksimple(0xf916, 16, "HASHBU", std::bind(exec_compute_hash, _1, 2))->require_version(12))
+      .insert(OpcodeInstr::mksimple(0xf917, 16, "MLDSA44_CHKSIGNU", exec_mldsa44_chksignu)
+                  ->require_version(mldsa44_version))
 
       .insert(OpcodeInstr::mksimple(0xf920, 16, "RIST255_FROMHASH", exec_ristretto255_from_hash)->require_version(4))
       .insert(OpcodeInstr::mksimple(0xf921, 16, "RIST255_VALIDATE", std::bind(exec_ristretto255_validate, _1, false))

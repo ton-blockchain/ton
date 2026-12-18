@@ -18,10 +18,14 @@
 */
 #include "common/bigint.hpp"
 #include "fift/utils.h"
+#include "td/utils/PathView.h"
 #include "td/utils/ScopeGuard.h"
 #include "td/utils/StringBuilder.h"
 #include "td/utils/base64.h"
+#include "td/utils/filesystem.h"
+#include "td/utils/port/path.h"
 #include "td/utils/tests.h"
+#include "vm/boc.h"
 #include "vm/cp0.h"
 #include "vm/dict.h"
 #include "vm/vm.h"
@@ -90,6 +94,163 @@ void test_run_vm_raw(td::Slice code64) {
 
 TEST(VM, simple) {
   test_run_vm("ABCBABABABA");
+}
+
+namespace {
+
+// Independent, deterministic FIPS 204 vector: @noble/post-quantum 0.8.0, ml_dsa44.keygen(00..1f),
+// sign(00..1f, secretKey, {extraEntropy: false}). BoC: hash:uint256 signature:^Cell publicKey:^Cell.
+struct MlDsa44Vector {
+  td::RefInt256 hash;
+  td::Ref<vm::Cell> signature, key;
+
+  MlDsa44Vector() {
+    vm::init_vm().ensure();
+    auto dir = td::PathView(td::realpath(__FILE__).move_as_ok()).parent_dir().str();
+    auto boc = td::read_file_str(dir + "mldsa44.boc").move_as_ok();
+    auto cs = vm::load_cell_slice(vm::std_boc_deserialize(boc).move_as_ok());
+    hash = cs.fetch_int256(256, false);
+    signature = cs.fetch_ref();
+    key = cs.fetch_ref();
+  }
+
+  void push(vm::Stack &stack) const {
+    stack.push_int(hash);
+    stack.push_cell(signature);
+    stack.push_cell(key);
+  }
+
+  vm::VmState make_vm(int version = 19) const {
+    auto code = vm::CellBuilder().store_long(0xf917, 16).finalize();
+    vm::VmState state{code, version, td::Ref<vm::Stack>{true}, vm::GasLimits{10000}};
+    push(state.get_stack());
+    return state;
+  }
+};
+
+td::Ref<vm::Cell> flip_first_bit(td::Ref<vm::Cell> cell) {
+  auto cs = vm::load_cell_slice(cell);
+  return vm::CellBuilder().store_long(cs.fetch_ulong(1) ^ 1, 1).append_cellslice(cs).finalize();
+}
+
+}  // namespace
+
+TEST(VM, mldsa44) {
+  MlDsa44Vector v;
+  auto code = fift::compile_asm("MLDSA44_CHKSIGNU").move_as_ok();
+  auto cs = vm::load_cell_slice(code);
+  ASSERT_EQ(16u, cs.size());
+  ASSERT_EQ(0xf917u, cs.fetch_ulong(16));
+  ASSERT_EQ(6, ~v.make_vm(18).run());
+  auto check = [](const MlDsa44Vector &input, int expected, bool ignore = false) {
+    auto state = input.make_vm();
+    state.set_chksig_always_succeed(ignore);
+    ASSERT_EQ(0, ~state.run());
+    ASSERT_EQ(1, state.get_stack().depth());
+    ASSERT_EQ(expected, state.get_stack().pop_long());
+  };
+  check(v, -1);
+  auto modified = v;
+  modified.hash = td::make_refint(0);
+  check(modified, 0);
+  check(modified, -1, true);
+  modified = v;
+  modified.signature = flip_first_bit(v.signature);
+  check(modified, 0);
+  modified = v;
+  modified.key = flip_first_bit(v.key);
+  check(modified, 0);
+  auto limited = v.make_vm();
+  limited.set_gas_limits(3100, 3100);
+  ASSERT_EQ(-14, ~limited.run());
+}
+
+TEST(VM, mldsa44_invalid_arguments) {
+  MlDsa44Vector v;
+  auto bad = v;
+  bad.hash = td::make_refint(-1);
+  ASSERT_EQ(5, ~bad.make_vm().run());
+  auto wrong_type = v.make_vm();
+  wrong_type.get_stack().pop();
+  wrong_type.get_stack().push_smallint(0);
+  ASSERT_EQ(7, ~wrong_type.run());
+  auto truncated = v.make_vm();
+  truncated.get_stack().pop();
+  ASSERT_EQ(2, ~truncated.run());
+
+  bad = v;
+  bad.key = v.signature;
+  ASSERT_EQ(9, ~bad.make_vm().run());
+  bad = v;
+  bad.signature = v.key;
+  ASSERT_EQ(9, ~bad.make_vm().run());
+  auto tail = vm::load_cell_slice(v.signature).fetch_ref();
+  for (auto cell : {vm::CellBuilder().store_zeroes(1016).finalize(),
+                    vm::CellBuilder().store_zeroes(1015).store_ref(tail).finalize(),
+                    vm::CellBuilder().store_zeroes(1016).store_ref(tail).store_ref(tail).finalize(),
+                    vm::CellBuilder().store_long(2, 8).store_zeroes(256).finalize(true)}) {
+    bad.signature = cell;
+    auto state = bad.make_vm();
+    state.set_chksig_always_succeed(true);
+    ASSERT_EQ(9, ~state.run());
+  }
+}
+
+TEST(VM, mldsa44_shared_gas) {
+  MlDsa44Vector v;
+  vm::CellBuilder code;
+  for (int i = 0; i < 9; ++i) {
+    code.store_long(0xf910, 16);
+  }
+  code.store_long(0xf917, 16).store_long(0xf917, 16).store_long(0xf911, 16);
+  vm::VmState state{code.finalize(), 19, td::Ref<vm::Stack>{true}, vm::GasLimits{20000}};
+  auto ed = vm::load_cell_slice_ref(vm::CellBuilder().store_zeroes(512).finalize());
+  vm::VmStateInterface::Guard guard(&state);
+  auto &stack = state.get_stack();
+  auto step = [&](int expected_gas, int expected_result) {
+    auto before = state.gas_consumed();
+    ASSERT_EQ(0, state.step());
+    ASSERT_EQ(expected_gas, state.gas_consumed() - before);
+    ASSERT_EQ(expected_result, stack.pop_long());
+  };
+  for (int i = 0; i < 9; ++i) {
+    stack.push_smallint(0);
+    stack.push_cellslice(ed);
+    stack.push_smallint(0);
+    step(26, 0);
+  }
+  v.push(stack);
+  step(26 + 31 * 100, -1);
+  v.hash = td::make_refint(0);
+  v.push(stack);
+  step(26 + 31 * 25 + 4000, 0);
+  stack.push_cellslice(ed);
+  stack.push_cellslice(ed);
+  stack.push_smallint(0);
+  step(26 + 4000, 0);
+}
+
+TEST(VM, mldsa44_runvm) {
+  MlDsa44Vector v;
+  auto child = fift::compile_asm("MLDSA44_CHKSIGNU").move_as_ok();
+  auto run = [&](bool isolated) {
+    td::Slice program{isolated ? "MLDSA44_CHKSIGNU DROP 136 RUNVM" : "MLDSA44_CHKSIGNU DROP 8 RUNVM"};
+    auto code = fift::compile_asm(program).move_as_ok();
+    vm::VmState state{code, 19, td::Ref<vm::Stack>{true}, vm::GasLimits{20000}};
+    auto &stack = state.get_stack();
+    v.push(stack);
+    stack.push_smallint(3);
+    stack.push_cellslice(vm::load_cell_slice_ref(child));
+    stack.push_smallint(10000);
+    v.push(stack);
+    ASSERT_EQ(0, ~state.run());
+    ASSERT_EQ(26 + 31 * (isolated ? 100 : 25) + 5, stack.pop_long());  // includes implicit RET
+    ASSERT_EQ(0, stack.pop_long());
+    ASSERT_EQ(-1, stack.pop_long());
+    return state.gas_consumed();
+  };
+  // Isolation charges the parent's previously discounted crypto and resets the cell cache.
+  ASSERT_EQ(4000 + 31 * (100 - 25), run(true) - run(false));
 }
 
 TEST(VM, memory_leak_old) {

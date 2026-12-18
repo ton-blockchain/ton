@@ -165,6 +165,11 @@ int string_hash(slice s) asm "SHA256U";
 ;;; the second hashing occurring inside `CHKSIGNS`.
 int check_signature(int hash, slice signature, int public_key) asm "CHKSIGNU";
 
+;;; Pure ML-DSA-44, empty context, over the 32-byte big-endian hash (TVM 19).
+;;; Raw signature (2420 bytes) and public key (1312 bytes) in ordinary cell chains:
+;;; 127 bytes and one ref per non-final cell, no refs in the final cell.
+int check_mldsa44_signature(int hash, cell signature, cell public_key) asm "MLDSA44_CHKSIGNU";
+
 ;;; Checks whether [signature] is a valid Ed25519-signature of the data portion of `slice data` using `public_key`,
 ;;; similarly to [check_signature].
 ;;; If the bit length of [data] is not divisible by eight, throws a cell underflow exception.

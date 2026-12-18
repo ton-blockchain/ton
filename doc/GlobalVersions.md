@@ -370,3 +370,12 @@ __Enabled in mainnet on 2026-11-04__
   - Root cell is not counted.
 - Libraries are not allowed in `StateInit` of messages.
 - Changed action phase exit code for invalid messages in certain cases.
+
+## Version 19
+
+### New TVM instructions
+- `MLDSA44_CHKSIGNU` (`hash signature public_key - ok`) - verifies an ML-DSA-44 signature ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), pure mode, empty context).
+  - `hash` is a 256-bit unsigned integer encoded as 32 big-endian bytes.
+  - `signature` (2420 bytes) and `public_key` (1312 bytes) are stored as chains of ordinary cells, with 127 bytes per cell except the last one.
+  - Invalid cell layout throws error `9`.
+  - Gas cost: `26` plus cell loading costs. Shares the first `10` discounted signature checks with `CHKSIGNU` and `CHKSIGNS`. Each subsequent check costs an additional `4000` gas.

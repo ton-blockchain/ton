@@ -627,6 +627,9 @@ const char *tvm_emulator_run_get_method(void *tvm_emulator, int method_id, const
 
   auto emulator = static_cast<emulator::TvmEmulator *>(tvm_emulator);
   auto result = emulator->run_get_method(method_id, stack);
+  if (!result.vm_started) {
+    ERROR_RESPONSE(std::move(result.vm_log));
+  }
 
   vm::FakeVmStateLimits fstate(3500);  // limit recursive (de)serialization calls
   vm::VmStateInterface::Guard guard(&fstate);
@@ -697,6 +700,9 @@ TvmEulatorEmulateRunMethodResponse emulate_run_method(uint32_t len, const char *
   }
   auto result = emulator->run_get_method(int(method_id), stack);
   delete emulator;
+  if (!result.vm_started) {
+    return {nullptr, nullptr};
+  }
 
   vm::CellBuilder stack_cb;
   if (!result.stack->serialize(stack_cb)) {
@@ -747,6 +753,9 @@ const char *tvm_emulator_send_external_message(void *tvm_emulator, const char *m
 
   auto emulator = static_cast<emulator::TvmEmulator *>(tvm_emulator);
   auto result = emulator->send_external_message(message_body_cell.move_as_ok());
+  if (!result.vm_started) {
+    ERROR_RESPONSE(std::move(result.vm_log));
+  }
 
   td::JsonBuilder jb;
   auto json_obj = jb.enter_object();
@@ -780,6 +789,9 @@ const char *tvm_emulator_send_internal_message(void *tvm_emulator, const char *m
 
   auto emulator = static_cast<emulator::TvmEmulator *>(tvm_emulator);
   auto result = emulator->send_internal_message(message_body_cell.move_as_ok(), amount);
+  if (!result.vm_started) {
+    ERROR_RESPONSE(std::move(result.vm_log));
+  }
 
   td::JsonBuilder jb;
   auto json_obj = jb.enter_object();
