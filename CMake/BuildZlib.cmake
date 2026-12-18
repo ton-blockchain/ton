@@ -1,4 +1,5 @@
 include(AndroidThirdParty)
+include(BundledSourceDependencies)
 
 get_filename_component(TON_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(TON_THIRD_PARTY_SOURCE_DIR "${TON_SOURCE_DIR}/third-party")
@@ -43,6 +44,7 @@ if (ZLIB_FOUND)
   endif()
 endif()
 
+ton_bundled_source_dependencies(ZLIB_SOURCES "${ZLIB_SOURCE_DIR}")
 set(ZLIB_LIBRARY ${ZLIB_BUNDLED_LIBRARY})
 if (MSVC)
   # zlib 1.4 removed the hand-maintained Visual Studio projects.
@@ -103,7 +105,7 @@ if (MSVC)
     COMMAND ${ZLIB_BUILD_COMMAND}
     COMMAND ${ZLIB_INSTALL_COMMAND}
     COMMENT "Build zlib (MSVC)"
-    DEPENDS ${ZLIB_SOURCE_DIR} ${CMAKE_CURRENT_LIST_FILE}
+    DEPENDS ${ZLIB_SOURCES} ${CMAKE_CURRENT_LIST_FILE}
     OUTPUT ${ZLIB_LIBRARY}
   )
 else()
@@ -145,7 +147,7 @@ else()
       COMMAND ${MSYS2_BASH} -lc "cd '${ZLIB_BUILD_DIR}' && CC='${ZLIB_CC}' AR='${ZLIB_AR}' RANLIB='${ZLIB_RANLIB}' CFLAGS='${ZLIB_CFLAGS}' make -j16"
       COMMAND ${MSYS2_BASH} -lc "cd '${ZLIB_BUILD_DIR}' && CC='${ZLIB_CC}' AR='${ZLIB_AR}' RANLIB='${ZLIB_RANLIB}' CFLAGS='${ZLIB_CFLAGS}' make install"
       COMMENT "Build zlib"
-      DEPENDS ${ZLIB_SOURCE_DIR}
+      DEPENDS ${ZLIB_SOURCES}
       OUTPUT ${ZLIB_LIBRARY}
     )
   else()
@@ -184,7 +186,7 @@ else()
         make install
       ${ZLIB_POST_INSTALL_COMMANDS}
       COMMENT "Build zlib"
-      DEPENDS ${ZLIB_SOURCE_DIR}
+      DEPENDS ${ZLIB_SOURCES}
       OUTPUT ${ZLIB_LIBRARY}
     )
   endif()

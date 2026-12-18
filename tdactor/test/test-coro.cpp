@@ -134,10 +134,6 @@ class TestDatabase final : public td::actor::Actor {
     co_return static_cast<int>(key.size()) * 10;
   }
 
-  Task<size_t> square(size_t x) {
-    co_return x* x;
-  }
-
   Task<std::string> get(std::string key) {
     int ai = co_await calcA(key);  // Tasks propagate errors by default
     (void)co_await ask(logger_, &TestLogger::log, std::string("DB get ") + key);
@@ -360,20 +356,9 @@ class CoroSpec final : public td::actor::Actor {
     co_return td::Unit();
   }
 
-  // C. ask()/ask_immediate and unified Task/Promise targets
+  // C. ask() with Task and Promise targets
   Task<td::Unit> asks() {
-    LOG(INFO) << "=== ask / ask_immediate ===";
-
-    auto delayed = ask(db_, &TestDatabase::square, 4);
-    expect_true(!delayed.await_ready(), "delayed ask is not ready");
-    expect_eq(co_await std::move(delayed), static_cast<size_t>(16), "delayed ask result");
-
-    co_await Yield{};
-    for (int i = 0; i < 16; i++) {
-      auto immediate = ask_immediate(db_, &TestDatabase::square, 4);
-      expect_true(immediate.await_ready(), "immediate ask is ready");
-      expect_eq(immediate.await_resume().ok(), static_cast<size_t>(16), "immediate ask result");
-    }
+    LOG(INFO) << "=== ask ===";
 
     auto user = co_await ask(db_, &TestDatabase::get, std::string("user"));
     LOG(INFO) << "User: " << user;

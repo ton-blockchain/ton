@@ -20,11 +20,13 @@
 
 namespace td {
 void FdListener::start_up() {
-  fd_.add_flags(PollFlags::ReadWrite());
-  td::actor::SchedulerContext::get().get_poll().subscribe(std::move(fd_), PollFlags::ReadWrite());
+  // The poll worker must own the lock so scheduler shutdown can release it.
+  auto pollable_fd = fd_.extract_pollable_fd(observer_.get());
+  pollable_fd.add_flags(PollFlags::ReadWrite());
+  td::actor::SchedulerContext::get().get_poll().subscribe(std::move(pollable_fd), PollFlags::ReadWrite());
 }
 
 void FdListener::tear_down() {
-  td::actor::SchedulerContext::get().get_poll().unsubscribe(fd_ref_);
+  td::actor::SchedulerContext::get().get_poll().unsubscribe(fd_.get_pollable_fd_ref());
 }
 }  // namespace td
