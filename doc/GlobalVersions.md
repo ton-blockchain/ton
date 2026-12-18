@@ -370,3 +370,8 @@ __Enabled in mainnet on 2026-11-04__
   - Root cell is not counted.
 - Libraries are not allowed in `StateInit` of messages.
 - Changed action phase exit code for invalid messages in certain cases.
+
+## Version 19
+
+### TVM changes
+- `LSHIFT` and `QLSHIFT` (stack-provided shift) now return `0` when the shifted value is `0`, for any shift from `0` to `1023`. Previously a shift of `260` or more threw an integer overflow (`QLSHIFT` returned `NaN`).
