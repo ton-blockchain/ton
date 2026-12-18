@@ -72,7 +72,7 @@ class FullNodeProtectedOverlay : public td::actor::Actor {
   void set_params(bool receive_plumtree_broadcasts);
   void update_authorized_nodes(std::vector<adnl::AdnlNodeIdShort> add, std::vector<adnl::AdnlNodeIdShort> remove);
 
-  td::actor::Task<QuerySender> get_query_sender();
+  td::actor::Task<QuerySender> get_query_sender(bool require_min_peers);
 
   FullNodeProtectedOverlay(adnl::AdnlNodeIdShort local_id, ShardIdFull shard, FileHash zero_state_file_hash,
                            std::vector<adnl::AdnlNodeIdShort> current_validators_adnl, bool receive_plumtree_broadcasts,
