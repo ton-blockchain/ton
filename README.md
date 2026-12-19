@@ -75,12 +75,13 @@ Usually, the response to your pull request will indicate which section it falls 
 Install additional system libraries
 ```bash
   sudo apt-get update
-  sudo apt-get install -y build-essential git cmake ninja-build
+  sudo apt-get install -y build-essential git cmake ninja-build libjemalloc-dev automake libtool
 
   wget https://apt.llvm.org/llvm.sh
   chmod +x llvm.sh
-  sudo ./llvm.sh 21 clang
+  sudo ./llvm.sh 22 clang
 ```
+Install `ccache` and pass `-c` to the build script to enable compiler caching.
 Compile TON binaries
 ```bash
   cp assembly/native/build-ubuntu-shared.sh .
@@ -135,7 +136,7 @@ Install additional system libraries on Ubuntu
 
   wget https://apt.llvm.org/llvm.sh
   chmod +x llvm.sh
-  sudo ./llvm.sh 21 clang
+  sudo ./llvm.sh 22 clang
 ```
 Compile TON binaries with emscripten
 ```bash
