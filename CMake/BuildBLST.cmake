@@ -1,10 +1,12 @@
 include(AndroidThirdParty)
+include(BundledSourceDependencies)
 
 set(BLST_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third-party/blst)
 set(BLST_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/third-party/blst)
 set(BLST_INCLUDE_DIR ${BLST_SOURCE_DIR}/bindings)
 
 if (NOT BLST_LIB)
+  ton_bundled_source_dependencies(BLST_SOURCES "${BLST_SOURCE_DIR}")
   if (ANDROID)
     set(BLST_BINARY_DIR ${TON_ANDROID_THIRD_PARTY_DIR}/blst/${TON_ANDROID_ARCH_DIR})
     set(BLST_LIB ${BLST_BINARY_DIR}/libblst.a)
@@ -49,7 +51,7 @@ if (NOT BLST_LIB)
       COMMAND emar rcs ${BLST_LIB} server.o
       COMMAND emranlib ${BLST_LIB}
       COMMENT "Build blst (emscripten)"
-      DEPENDS ${BLST_SOURCE_DIR}/src/server.c
+      DEPENDS ${BLST_SOURCES}
       OUTPUT ${BLST_LIB}
     )
   elseif (ANDROID)
@@ -62,7 +64,7 @@ if (NOT BLST_LIB)
         CFLAGS=${BLST_CFLAGS}
         ${BLST_SOURCE_DIR}/build.sh
       COMMENT "Build blst (Android)"
-      DEPENDS ${BLST_SOURCE_DIR}
+      DEPENDS ${BLST_SOURCES}
       OUTPUT ${BLST_LIB}
     )
   else()
@@ -71,7 +73,7 @@ if (NOT BLST_LIB)
         WORKING_DIRECTORY ${BLST_BINARY_DIR}
         COMMAND ${BLST_BUILD_SHELL} -lc "${BLST_BUILD_COMMAND}"
         COMMENT "Build blst"
-        DEPENDS ${BLST_SOURCE_DIR}
+        DEPENDS ${BLST_SOURCES}
         OUTPUT ${BLST_LIB}
       )
     else()
@@ -79,7 +81,7 @@ if (NOT BLST_LIB)
         WORKING_DIRECTORY ${BLST_BINARY_DIR}
         COMMAND ${BLST_BUILD_COMMAND}
         COMMENT "Build blst"
-        DEPENDS ${BLST_SOURCE_DIR}
+        DEPENDS ${BLST_SOURCES}
         OUTPUT ${BLST_LIB}
       )
     endif()

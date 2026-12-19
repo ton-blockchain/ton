@@ -371,6 +371,10 @@ endif()
 
 
 if (TON_ARCH AND NOT MSVC)
+  if (NOT TON_ARCH STREQUAL TON_CHECKED_ARCH)
+    unset(COMPILER_OPT_ARCH_SUPPORTED CACHE)
+    set(TON_CHECKED_ARCH "${TON_ARCH}" CACHE INTERNAL "Architecture used in the compiler flag check")
+  endif()
   CHECK_CXX_COMPILER_FLAG( "-march=${TON_ARCH}" COMPILER_OPT_ARCH_SUPPORTED )
   if (TON_ARCH STREQUAL "apple-m1")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mcpu=${TON_ARCH}")
@@ -386,6 +390,9 @@ endif()
 
 if (TON_USE_JEMALLOC)
   find_package(jemalloc REQUIRED)
+else()
+  set(JEMALLOC_LIBRARIES "")
+  set(JEMALLOC_FOUND FALSE)
 endif()
 
 if (NIX)
@@ -634,7 +641,7 @@ if (NOT CMAKE_CROSSCOMPILING)
   if (TDUTILS_MIME_TYPE)
     set(TDMIME_AUTO tdmime_auto)
   endif()
-  add_custom_target(prepare_cross_compiling DEPENDS tl_generate_common tlb_generate_block gen_fif ${TDMIME_AUTO})
+  add_custom_target(prepare_cross_compiling DEPENDS tl_prepare_cross_compiling tlb_generate_block gen_fif ${TDMIME_AUTO})
 endif()
 
 #TESTS

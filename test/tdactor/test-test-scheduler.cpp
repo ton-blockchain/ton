@@ -142,6 +142,31 @@ TEST(TestScheduler, SendClosure) {
   });
 }
 
+TEST(TestScheduler, AskReadiness) {
+  struct Worker : Actor {
+    Task<int> increment(int value) {
+      co_return value + 1;
+    }
+  };
+
+  TestScheduler ts;
+  ts.run([&]() -> Task<Unit> {
+    // The test scheduler's control coroutine has a poll-enabled context.
+    auto worker = create_actor<Worker>(ActorOptions().with_name("worker").with_poll());
+    co_await ts.wait_sync_work();
+
+    auto delayed = ask(worker, &Worker::increment, 4);
+    EXPECT(!delayed.await_ready());
+    EXPECT_EQ((co_await std::move(delayed).wrap()).move_as_ok(), 5);
+
+    co_await ts.wait_sync_work();
+    auto immediate = ask_immediate(worker, &Worker::increment, 4);
+    EXPECT(immediate.await_ready());
+    EXPECT_EQ((co_await std::move(immediate).wrap()).move_as_ok(), 5);
+    co_return {};
+  });
+}
+
 TEST(TestScheduler, CoroSleep) {
   static bool woke_up = false;
   woke_up = false;

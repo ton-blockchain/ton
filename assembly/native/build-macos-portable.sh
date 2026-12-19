@@ -1,4 +1,4 @@
-#/bin/bash
+#!/bin/bash
 
 with_tests=false
 with_artifacts=false
@@ -24,13 +24,7 @@ while getopts 'taco:' flag; do
   esac
 done
 
-if [ ! -d "build" ]; then
-  mkdir build
-  cd build
-else
-  cd build || exit
-  rm -rf .ninja* CMakeCache.txt
-fi
+mkdir -p build && cd build || exit 1
 
 export NONINTERACTIVE=1
 brew install ninja pkg-config automake libtool autoconf texinfo

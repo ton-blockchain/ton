@@ -86,7 +86,7 @@ UdpServerImpl::UdpServerImpl(td::UdpSocketFd fd, std::unique_ptr<Callback> callb
 
 void UdpServerImpl::start_up() {
   //CHECK(td::actor::SchedulerContext::get().has_poll() == false);
-  class Observer : public td::ObserverBase, public Destructor {
+  class Observer : public td::ObserverBase {
    public:
     Observer(td::actor::ActorShared<UdpServerImpl> udp_server) : udp_server_(std::move(udp_server)) {
     }
@@ -100,9 +100,8 @@ void UdpServerImpl::start_up() {
   };
 
   auto observer = std::make_unique<Observer>(actor_shared(this));
-  auto pollable_fd = fd_.get_poll_info().extract_pollable_fd(observer.get());
   fd_listener_ = td::actor::create_actor<FdListener>(actor::ActorOptions().with_name("FdListener").with_poll(),
-                                                     std::move(pollable_fd), std::move(observer));
+                                                     fd_.get_poll_info(), std::move(observer));
 }
 
 void UdpServerImpl::on_fd_updated() {

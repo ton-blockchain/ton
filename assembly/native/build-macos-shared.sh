@@ -1,4 +1,4 @@
-#/bin/bash
+#!/bin/bash
 
 with_tests=false
 with_artifacts=false
@@ -24,13 +24,7 @@ while getopts 'taco:' flag; do
   esac
 done
 
-if [ ! -d "build" ]; then
-  mkdir build
-  cd build
-else
-  cd build || exit
-  rm -rf .ninja* CMakeCache.txt
-fi
+mkdir -p build && cd build || exit 1
 
 export NONINTERACTIVE=1
 brew install ninja pkg-config automake libtool autoconf gnutls
@@ -59,7 +53,7 @@ else
   export CCACHE_DISABLE=1
 fi
 
-cmake -GNinja -DCMAKE_BUILD_TYPE=Release .. \
+cmake -GNinja -U PORTABLE -U CMAKE_OSX_DEPLOYMENT_TARGET -DCMAKE_BUILD_TYPE=Release .. \
 -DCMAKE_CXX_FLAGS="-nostdinc++ -isystem ${SDKROOT}/usr/include/c++/v1 -isystem ${SDKROOT}/usr/include" \
 -DCMAKE_SYSROOT="$(xcrun --show-sdk-path)" \
 -DCMAKE_INSTALL_PREFIX="$(pwd)/install"

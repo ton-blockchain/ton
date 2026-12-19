@@ -1,4 +1,5 @@
 include(AndroidThirdParty)
+include(BundledSourceDependencies)
 
 get_filename_component(TON_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(TON_THIRD_PARTY_SOURCE_DIR "${TON_SOURCE_DIR}/third-party")
@@ -6,7 +7,16 @@ set(TON_THIRD_PARTY_BINARY_DIR "${CMAKE_BINARY_DIR}/third-party")
 
 set(ZLIB_SOURCE_DIR ${TON_THIRD_PARTY_SOURCE_DIR}/zlib)
 set(ZLIB_BINARY_DIR ${TON_THIRD_PARTY_BINARY_DIR}/zlib)
+if (ANDROID)
+  set(ZLIB_BINARY_DIR ${TON_ANDROID_THIRD_PARTY_DIR}/zlib/${TON_ANDROID_ARCH_DIR})
+endif()
 set(ZLIB_BUILD_DIR ${ZLIB_BINARY_DIR}/src)
+
+if (MSVC)
+  set(ZLIB_BUNDLED_LIBRARY ${ZLIB_BINARY_DIR}/lib/libzs.lib)
+else()
+  set(ZLIB_BUNDLED_LIBRARY ${ZLIB_BINARY_DIR}/lib/libz.a)
+endif()
 
 if (ZLIB_FOUND)
   if (NOT ZLIB_LIBRARY AND ZLIB_LIBRARIES)
@@ -15,7 +25,8 @@ if (ZLIB_FOUND)
   if (NOT ZLIB_INCLUDE_DIR AND ZLIB_INCLUDE_DIRS)
     list(GET ZLIB_INCLUDE_DIRS 0 ZLIB_INCLUDE_DIR)
   endif()
-  if (ZLIB_LIBRARY AND ZLIB_INCLUDE_DIR)
+  # The bundled archive still needs a build rule on subsequent configures.
+  if (ZLIB_LIBRARY AND ZLIB_INCLUDE_DIR AND NOT ZLIB_LIBRARY STREQUAL ZLIB_BUNDLED_LIBRARY)
     if (NOT ZLIB_LIBRARY_DIRS)
       get_filename_component(ZLIB_LIBRARY_DIRS "${ZLIB_LIBRARY}" DIRECTORY)
     endif()
@@ -33,10 +44,11 @@ if (ZLIB_FOUND)
   endif()
 endif()
 
+ton_bundled_source_dependencies(ZLIB_SOURCES "${ZLIB_SOURCE_DIR}")
+set(ZLIB_LIBRARY ${ZLIB_BUNDLED_LIBRARY})
 if (MSVC)
   # zlib 1.4 removed the hand-maintained Visual Studio projects.
   set(ZLIB_BUILD_DIR ${ZLIB_BINARY_DIR}/cmake)
-  set(ZLIB_LIBRARY ${ZLIB_BINARY_DIR}/lib/libzs.lib)
   set(ZLIB_INCLUDE_DIR ${ZLIB_BINARY_DIR}/include)
   set(ZLIB_MSVC_CMAKE_ARGS)
   if (CMAKE_GENERATOR)
@@ -93,13 +105,11 @@ if (MSVC)
     COMMAND ${ZLIB_BUILD_COMMAND}
     COMMAND ${ZLIB_INSTALL_COMMAND}
     COMMENT "Build zlib (MSVC)"
-    DEPENDS ${ZLIB_SOURCE_DIR} ${CMAKE_CURRENT_LIST_FILE}
+    DEPENDS ${ZLIB_SOURCES} ${CMAKE_CURRENT_LIST_FILE}
     OUTPUT ${ZLIB_LIBRARY}
   )
 else()
   if (ANDROID)
-    set(ZLIB_BINARY_DIR ${TON_ANDROID_THIRD_PARTY_DIR}/zlib/${TON_ANDROID_ARCH_DIR})
-    set(ZLIB_BUILD_DIR ${ZLIB_BINARY_DIR}/src)
     set(ZLIB_CC ${TON_ANDROID_CC})
     set(ZLIB_AR ${TON_ANDROID_AR})
     set(ZLIB_RANLIB ${TON_ANDROID_RANLIB})
@@ -113,7 +123,6 @@ else()
   endif()
 
   set(ZLIB_INCLUDE_DIR ${ZLIB_BINARY_DIR}/include)
-  set(ZLIB_LIBRARY ${ZLIB_BINARY_DIR}/lib/libz.a)
   file(MAKE_DIRECTORY ${ZLIB_BINARY_DIR}/lib)
   file(MAKE_DIRECTORY ${ZLIB_INCLUDE_DIR})
   file(MAKE_DIRECTORY ${ZLIB_BUILD_DIR})
@@ -138,7 +147,7 @@ else()
       COMMAND ${MSYS2_BASH} -lc "cd '${ZLIB_BUILD_DIR}' && CC='${ZLIB_CC}' AR='${ZLIB_AR}' RANLIB='${ZLIB_RANLIB}' CFLAGS='${ZLIB_CFLAGS}' make -j16"
       COMMAND ${MSYS2_BASH} -lc "cd '${ZLIB_BUILD_DIR}' && CC='${ZLIB_CC}' AR='${ZLIB_AR}' RANLIB='${ZLIB_RANLIB}' CFLAGS='${ZLIB_CFLAGS}' make install"
       COMMENT "Build zlib"
-      DEPENDS ${ZLIB_SOURCE_DIR}
+      DEPENDS ${ZLIB_SOURCES}
       OUTPUT ${ZLIB_LIBRARY}
     )
   else()
@@ -177,7 +186,7 @@ else()
         make install
       ${ZLIB_POST_INSTALL_COMMANDS}
       COMMENT "Build zlib"
-      DEPENDS ${ZLIB_SOURCE_DIR}
+      DEPENDS ${ZLIB_SOURCES}
       OUTPUT ${ZLIB_LIBRARY}
     )
   endif()

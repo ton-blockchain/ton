@@ -1,4 +1,5 @@
 include(AndroidThirdParty)
+include(BundledSourceDependencies)
 
 get_filename_component(TON_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(TON_THIRD_PARTY_SOURCE_DIR "${TON_SOURCE_DIR}/third-party")
@@ -7,6 +8,10 @@ set(TON_THIRD_PARTY_BINARY_DIR "${CMAKE_BINARY_DIR}/third-party")
 set(MHD_SOURCE_DIR ${TON_THIRD_PARTY_SOURCE_DIR}/libmicrohttpd)
 set(MHD_BINARY_DIR ${TON_THIRD_PARTY_BINARY_DIR}/libmicrohttpd)
 set(MHD_BUILD_DIR ${MHD_BINARY_DIR}/src)
+
+if (NOT (USE_EMSCRIPTEN OR EMSCRIPTEN))
+  ton_bundled_source_dependencies(MHD_SOURCES "${MHD_SOURCE_DIR}")
+endif()
 
 if (USE_EMSCRIPTEN OR EMSCRIPTEN)
   message(STATUS "libmicrohttpd is not built for emscripten")
@@ -69,7 +74,7 @@ elseif (MSVC)
     WORKING_DIRECTORY ${MHD_PROJECT_DIR}
     COMMAND msbuild ${MHD_MSBUILD_ARGS}
     COMMENT "Build libmicrohttpd (MSVC)"
-    DEPENDS ${MHD_SOURCE_DIR}
+    DEPENDS ${MHD_SOURCES}
     OUTPUT ${MHD_LIBRARY}
   )
 else()
@@ -118,7 +123,7 @@ else()
       COMMAND ${MSYS2_BASH} -lc "cd '${MHD_BUILD_DIR}' && CC='${CMAKE_C_COMPILER}' CXX='${CMAKE_CXX_COMPILER}' AR='${CMAKE_AR}' RANLIB='${CMAKE_RANLIB}' CFLAGS='${MHD_CFLAGS}' make -j16 ACLOCAL=: AUTOMAKE=: AUTOCONF=: AUTOHEADER=:"
       COMMAND ${MSYS2_BASH} -lc "cd '${MHD_BUILD_DIR}' && CC='${CMAKE_C_COMPILER}' CXX='${CMAKE_CXX_COMPILER}' AR='${CMAKE_AR}' RANLIB='${CMAKE_RANLIB}' CFLAGS='${MHD_CFLAGS}' make install ACLOCAL=: AUTOMAKE=: AUTOCONF=: AUTOHEADER=:"
       COMMENT "Build libmicrohttpd"
-      DEPENDS ${MHD_SOURCE_DIR}
+      DEPENDS ${MHD_SOURCES}
       OUTPUT ${MHD_LIBRARY}
     )
   else()
@@ -190,7 +195,7 @@ else()
         AUTOHEADER=:
       ${MHD_POST_INSTALL_COMMANDS}
       COMMENT "Build libmicrohttpd"
-      DEPENDS ${MHD_SOURCE_DIR}
+      DEPENDS ${MHD_SOURCES}
       OUTPUT ${MHD_LIBRARY}
     )
   endif()

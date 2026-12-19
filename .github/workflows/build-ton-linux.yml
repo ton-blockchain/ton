@@ -1,0 +1,157 @@
+name: Reusable Ubuntu TON build
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Ubuntu runner image
+        required: true
+        type: string
+      appimage:
+        description: Package portable AppImages and shared libraries
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      with:
+        submodules: 'recursive'
+
+    - name: Identify compiler cache
+      id: cache-key
+      env:
+        CACHE_PREFIX: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.runner }}-clang-22-${{ inputs.appimage && 'portable' || 'shared' }}-ccache
+      run: |
+        echo "key=${CACHE_PREFIX}-$(date -u +%Y%m%d%H%M_%S)" >> "$GITHUB_OUTPUT"
+        echo "prefix=${CACHE_PREFIX}" >> "$GITHUB_OUTPUT"
+
+    - name: Install system libraries
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential git cmake ninja-build libjemalloc-dev ccache
+        mkdir -p ~/.ccache
+
+    - name: Install AppImage dependencies
+      if: inputs.appimage
+      run: sudo apt-get install -y libgsl-dev libblas-dev libgslcblas0
+
+    - name: Install Clang 22
+      if: ${{ !startsWith(inputs.runner, 'ubuntu-24.04') && !(inputs.appimage && inputs.runner == 'ubuntu-22.04-arm') }}
+      run: |
+        wget https://apt.llvm.org/llvm.sh
+        chmod +x llvm.sh
+        sudo ./llvm.sh 22 clang
+
+    - name: Install Clang 22 from the LLVM apt repository
+      if: startsWith(inputs.runner, 'ubuntu-24.04') || (inputs.appimage && inputs.runner == 'ubuntu-22.04-arm')
+      run: |
+        codename=$(lsb_release -cs)
+        wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
+        echo "deb http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+        sudo apt-get update
+        sudo apt-get install -y clang-22
+
+    - name: Restore cache TON
+      id: cache-ton
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.ccache
+        key: ${{ steps.cache-key.outputs.key }}
+        restore-keys: ${{ steps.cache-key.outputs.prefix }}
+
+    - name: Build shared TON
+      if: ${{ !inputs.appimage }}
+      env:
+        TON_WERROR_BUILD: ${{ runner.arch == 'X64' && '1' || '0' }}
+      run: bash assembly/native/build-ubuntu-shared.sh -t -c
+
+    - name: Build portable TON
+      if: inputs.appimage
+      env:
+        TON_ARCH: ${{ runner.arch == 'ARM64' && 'armv8-a' || 'x86-64' }}
+      run: bash assembly/native/build-ubuntu-appimages.sh -a -c
+
+    - name: Print ccache stats after TON build
+      if: ${{ always() }}
+      run: |
+        ccache -sp
+        ccache -z
+
+    - name: Save cache TON
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.ccache
+        key: ${{ steps.cache-ton.outputs.cache-primary-key }}
+
+    - name: Delete restored cache TON
+      if: ${{ steps.cache-ton.outputs.cache-matched-key != '' && steps.cache-ton.outputs.cache-matched-key != steps.cache-ton.outputs.cache-primary-key }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CACHE_KEY: ${{ steps.cache-ton.outputs.cache-matched-key }}
+      run: |
+        echo "Deleting restored cache: ${CACHE_KEY} for ${GITHUB_REF}"
+        gh cache delete "${CACHE_KEY}" --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" || true
+
+    # CTest 4.5.0 has quadratic output capture: https://gitlab.kitware.com/cmake/cmake/-/issues/28298
+    - name: Set up CTest 4.5.1
+      if: ${{ !inputs.appimage && runner.arch == 'ARM64' }}
+      uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2
+      with:
+        cmake-version: '4.5.1'
+
+    - name: Run CTest and publish timings
+      if: ${{ !inputs.appimage }}
+      uses: ./.github/actions/ctest
+      with:
+        variant: linux-${{ runner.arch == 'ARM64' && 'arm64' || 'x86-64' }}-shared-${{ inputs.runner }}
+
+    - name: Prepare Python environment
+      if: ${{ !inputs.appimage && runner.arch == 'X64' }}
+      run: |
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+        uv sync --no-dev
+        uv run test/tontester/generate_tl.py
+
+    - name: Run tontester tests
+      if: ${{ !inputs.appimage && runner.arch == 'X64' }}
+      run: uv run pytest
+
+    - name: Run integration tests
+      if: ${{ !inputs.appimage && runner.arch == 'X64' }}
+      run: |
+        for script in test/integration/*.py; do
+          echo "$script"
+          uv run "$script"
+        done
+
+    - name: Run tonlib integration test
+      if: ${{ !inputs.appimage }}
+      run: ./test/tonlib/integration/test_integration.sh
+
+    - name: Make AppImages
+      if: inputs.appimage
+      env:
+        APPIMAGE_ARCH: ${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+      run: |
+        cp assembly/appimage/{AppRun,ton.png} .
+        bash assembly/appimage/create-appimages.sh "$APPIMAGE_ARCH"
+        # Both library targets use the same build commands with or without jemalloc.
+        cp artifacts/{libtonlibjson,libemulator}.so appimages/artifacts/
+
+    - name: Upload artifacts
+      if: inputs.appimage
+      uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      with:
+        name: ton-${{ runner.arch == 'ARM64' && 'arm64' || 'x86_64' }}-linux
+        path: appimages/artifacts
+        retention-days: 14
+        if-no-files-found: error

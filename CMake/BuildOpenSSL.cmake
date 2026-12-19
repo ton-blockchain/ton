@@ -4,8 +4,37 @@ get_filename_component(TON_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(TON_THIRD_PARTY_SOURCE_DIR "${TON_SOURCE_DIR}/third-party")
 set(TON_THIRD_PARTY_BINARY_DIR "${CMAKE_BINARY_DIR}/third-party")
 
-if (NOT OPENSSL_CRYPTO_LIBRARY)
+if (ANDROID)
+  set(OPENSSL_BUNDLED_CRYPTO_LIBRARY "${TON_THIRD_PARTY_BINARY_DIR}/openssl-android-${TON_ANDROID_OPENSSL_DIR}/libcrypto.a")
+elseif (MSVC)
+  set(OPENSSL_BUNDLED_CRYPTO_LIBRARY "${TON_THIRD_PARTY_BINARY_DIR}/openssl/lib/libcrypto.lib")
+elseif (USE_EMSCRIPTEN OR EMSCRIPTEN)
+  set(OPENSSL_BUNDLED_CRYPTO_LIBRARY "${TON_THIRD_PARTY_BINARY_DIR}/openssl-emscripten/libcrypto.a")
+else()
+  set(OPENSSL_BUNDLED_CRYPTO_LIBRARY "${TON_THIRD_PARTY_BINARY_DIR}/openssl/lib/libcrypto.a")
+endif()
+
+# QUIC configuration caches the bundled library path for find_package(OpenSSL).
+if (NOT OPENSSL_CRYPTO_LIBRARY OR OPENSSL_CRYPTO_LIBRARY STREQUAL OPENSSL_BUNDLED_CRYPTO_LIBRARY)
   set(OPENSSL_SOURCE_DIR ${TON_THIRD_PARTY_SOURCE_DIR}/openssl)
+
+  if (NOT MSVC)
+    set(TON_OPENSSL_JOBS "" CACHE STRING "Parallel jobs for bundled OpenSSL (defaults to CMAKE_BUILD_PARALLEL_LEVEL or the processor count)")
+    set(OPENSSL_JOBS "${TON_OPENSSL_JOBS}")
+    if (OPENSSL_JOBS STREQUAL "")
+      set(OPENSSL_JOBS "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+    endif()
+    if (OPENSSL_JOBS STREQUAL "")
+      include(ProcessorCount)
+      ProcessorCount(OPENSSL_JOBS)
+      if (NOT OPENSSL_JOBS)
+        set(OPENSSL_JOBS 1)
+      endif()
+    endif()
+    if (NOT OPENSSL_JOBS MATCHES "^[1-9][0-9]*$")
+      message(FATAL_ERROR "OpenSSL job count must be a positive integer (got '${OPENSSL_JOBS}')")
+    endif()
+  endif()
 
   if (ANDROID)
     set(OPENSSL_INSTALL_DIR ${TON_ANDROID_THIRD_PARTY_DIR}/crypto/${TON_ANDROID_OPENSSL_DIR})
@@ -177,7 +206,7 @@ if (NOT OPENSSL_CRYPTO_LIBRARY)
       COMMAND ${CMAKE_COMMAND} -E chdir ${OPENSSL_BUILD_DIR} sed -i "s/CROSS_COMPILE=.*/CROSS_COMPILE=/g" Makefile
       COMMAND ${CMAKE_COMMAND} -E chdir ${OPENSSL_BUILD_DIR} sed -i "s/-ldl//g" Makefile
       COMMAND ${CMAKE_COMMAND} -E chdir ${OPENSSL_BUILD_DIR} sed -i "s/-O3/-Os/g" Makefile
-      COMMAND ${CMAKE_COMMAND} -E chdir ${OPENSSL_BUILD_DIR} emmake make build_libs
+      COMMAND ${CMAKE_COMMAND} -E chdir ${OPENSSL_BUILD_DIR} emmake make -j${OPENSSL_JOBS} build_libs
       COMMAND ${CMAKE_COMMAND} -E copy ${OPENSSL_BUILD_DIR}/libcrypto.a ${OPENSSL_CRYPTO_LIBRARY}
       COMMENT "Build OpenSSL with emscripten"
       DEPENDS ${OPENSSL_SOURCE_DIR}/Configure
@@ -237,7 +266,7 @@ if (NOT OPENSSL_CRYPTO_LIBRARY)
         endif()
         file(WRITE ${OPENSSL_ARCH_STAMP} "${OPENSSL_ARCH_EXPECTED}\n")
         execute_process(
-          COMMAND ${OPENSSL_ANDROID_ENV} make -j16 -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS}
+          COMMAND ${OPENSSL_ANDROID_ENV} make -j${OPENSSL_JOBS} -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS}
           WORKING_DIRECTORY ${OPENSSL_BUILD_ROOT}
           RESULT_VARIABLE OPENSSL_MAKE_RESULT
         )
@@ -245,7 +274,7 @@ if (NOT OPENSSL_CRYPTO_LIBRARY)
           message(FATAL_ERROR "OpenSSL build failed with code ${OPENSSL_MAKE_RESULT}")
         endif()
         execute_process(
-          COMMAND ${OPENSSL_ANDROID_ENV} make -j16 -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS} install_sw
+          COMMAND ${OPENSSL_ANDROID_ENV} make -j${OPENSSL_JOBS} -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS} install_sw
           WORKING_DIRECTORY ${OPENSSL_BUILD_ROOT}
           RESULT_VARIABLE OPENSSL_INSTALL_RESULT
         )
@@ -257,8 +286,8 @@ if (NOT OPENSSL_CRYPTO_LIBRARY)
       add_custom_command(
         WORKING_DIRECTORY ${OPENSSL_BUILD_DIR}
         COMMAND ${CMD}
-        COMMAND ${OPENSSL_ANDROID_ENV} make -j16 -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS}
-        COMMAND ${OPENSSL_ANDROID_ENV} make -j16 -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS} install_sw
+        COMMAND ${OPENSSL_ANDROID_ENV} make -j${OPENSSL_JOBS} -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS}
+        COMMAND ${OPENSSL_ANDROID_ENV} make -j${OPENSSL_JOBS} -C ${OPENSSL_BUILD_DIR} ${OPENSSL_ANDROID_MAKE_ARGS} install_sw
         COMMENT "Build OpenSSL with QUIC support (Android)"
         DEPENDS ${OPENSSL_SOURCE_DIR}
         OUTPUT ${OPENSSL_CRYPTO_LIBRARY} ${OPENSSL_SSL_LIBRARY}
@@ -341,7 +370,7 @@ if (NOT OPENSSL_CRYPTO_LIBRARY)
           message(FATAL_ERROR "OpenSSL config failed with code ${OPENSSL_CONFIG_RESULT}")
         endif()
         execute_process(
-          COMMAND make -j16
+          COMMAND make -j${OPENSSL_JOBS}
           WORKING_DIRECTORY ${OPENSSL_BUILD_DIR}
           RESULT_VARIABLE OPENSSL_MAKE_RESULT
         )

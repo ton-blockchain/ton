@@ -25,14 +25,12 @@
 namespace td {
 class FdListener : public td::actor::Actor {
  public:
-  FdListener(td::PollableFd fd, std::unique_ptr<td::Destructor> guard)
-      : fd_(std::move(fd)), fd_ref_(fd_.ref()), guard_(std::move(guard)) {
+  FdListener(PollableFdInfo &fd, std::unique_ptr<ObserverBase> observer) : fd_(fd), observer_(std::move(observer)) {
   }
 
  private:
-  PollableFd fd_;
-  PollableFdRef fd_ref_;
-  std::unique_ptr<Destructor> guard_;
+  PollableFdInfo &fd_;
+  std::unique_ptr<ObserverBase> observer_;
 
   void start_up() override;
 
