@@ -490,7 +490,7 @@ void FullNodeProtectedOverlay::update_authorized_nodes(std::vector<adnl::AdnlNod
   }
 }
 
-td::actor::Task<QuerySender> FullNodeProtectedOverlay::get_query_sender() {
+td::actor::Task<QuerySender> FullNodeProtectedOverlay::get_query_sender(bool require_min_peers) {
   class QuerySenderImpl : public QuerySenderInterface {
    public:
     QuerySenderImpl(adnl::AdnlNodeIdShort peer_id, adnl::AdnlNodeIdShort local_id, overlay::OverlayIdShort overlay_id,
@@ -535,7 +535,7 @@ td::actor::Task<QuerySender> FullNodeProtectedOverlay::get_query_sender() {
   if (!inited_) {
     co_return td::Status::Error(ErrorCode::notready, "not inited");
   }
-  if (alive_peers_.size() <= std::min<size_t>(current_validators_adnl_.size() / 2, 20)) {
+  if (require_min_peers && alive_peers_.size() <= std::min<size_t>(current_validators_adnl_.size() / 2, 20)) {
     co_return td::Status::Error(ErrorCode::notready, "too few alive nodes");
   }
   auto peer = alive_peers_.get_random_key();

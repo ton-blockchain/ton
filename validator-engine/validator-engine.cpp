@@ -4183,6 +4183,11 @@ void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_checkDhtS
     promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "unknown dht identity")));
     return;
   }
+  if (transport_isolated_) {
+    promise.set_value(create_control_query_error(
+        td::Status::Error(ton::ErrorCode::notready, "DHT is disabled during transport isolation")));
+    return;
+  }
 
   td::actor::create_actor<CheckDhtServerStatusQuery>("pinger", dht_config_, ton::adnl::AdnlNodeIdShort{query.id_},
                                                      adnl_.get(), std::move(promise))

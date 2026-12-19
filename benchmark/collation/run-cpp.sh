@@ -13,6 +13,8 @@ threads=${COLLATION_BENCH_THREADS:-1}
 accounts=${COLLATION_BENCH_ACCOUNTS:-1000000}
 transfers=${COLLATION_BENCH_TRANSFERS:-128}
 workload=${COLLATION_BENCH_WORKLOAD:-jetton}
+signature_cache=off
+candidate_input=raw
 parallel=1
 verbose=0
 
@@ -26,7 +28,8 @@ collated-data validation, and preloaded-state validation in three separate
 processes and prints one summary line per series.
 
 Options (all optional):
-  --corpus DIR           corpus directory (default: cmake-build-bench/collation-corpus-<accounts>x<transfers>; generated if missing)
+  --corpus DIR           corpus directory (default: cmake-build-bench/collation-corpus/<workload>-<accounts>x<transfers>;
+                         generated if missing)
   --binary PATH          benchmark executable (default: built in cmake-build-bench)
   --iterations N         measured repetitions per process (default 15)
   --warmup N             unmeasured repetitions per process (default 1)
@@ -37,6 +40,8 @@ Options (all optional):
                          selects the corpus to generate/use, measured runs read it back from the corpus
   --parallel N           N scheduler threads + parallel account validation
                          (default 1, the single-core headline; collation stays serial)
+  --signature-cache      enable Ed25519 signature caches (default off)
+  --candidate-input MODE validate raw BoCs (raw, default) or reuse decoded candidate roots (roots)
   --verbose              per-iteration samples and per-stage attribution
   -h, --help             show this help
 EOF
@@ -89,6 +94,16 @@ while (($#)); do
       parallel=$2
       shift 2
       ;;
+    --signature-cache)
+      signature_cache=on
+      shift
+      ;;
+    --candidate-input)
+      (($# >= 2)) || { echo "--candidate-input requires raw|roots" >&2; exit 2; }
+      candidate_input=$2
+      [[ "$candidate_input" == raw || "$candidate_input" == roots ]] || { echo "--candidate-input must be raw or roots" >&2; exit 2; }
+      shift 2
+      ;;
     --verbose)
       verbose=1
       shift
@@ -117,6 +132,11 @@ if ((parallel > 1)); then
   parallel_validation_flag=(--parallel-validation)
 fi
 
+common_args=(--threads "$threads")
+if [[ "$signature_cache" == on ]]; then
+  common_args+=(--signature-cache)
+fi
+
 if [[ -n "$binary" ]]; then
   [[ -x "$binary" ]] || { echo "benchmark binary is not executable: $binary" >&2; exit 2; }
 else
@@ -131,20 +151,19 @@ else
   cmake --build "$build_dir" --target collation-validation-bench -j "$(getconf _NPROCESSORS_ONLN)"
 fi
 
-corpus_suffix=
-[[ "$workload" == "jetton" ]] || corpus_suffix="-$workload"
-[[ -n "$corpus" ]] || corpus=$build_dir/collation-corpus${corpus_suffix}-${accounts}x${transfers}
+validation_args=(--mode validate --candidate-input "$candidate_input")
+[[ -n "$corpus" ]] || corpus=$build_dir/collation-corpus/$workload-${accounts}x${transfers}
 if [[ ! -d "$corpus" ]]; then
   echo "generating corpus at $corpus (one-time, several minutes at ${accounts}x${transfers})..."
   "$binary" \
     --corpus-out "$corpus" \
-    --mode validate \
+    "${validation_args[@]}" \
     --workload "$workload" \
     --accounts "$accounts" \
     --transfers "$transfers" \
     --warmup 0 \
     --iterations 1 \
-    --threads "$threads"
+    "${common_args[@]}"
 fi
 
 verbose_flag=()
@@ -164,7 +183,7 @@ run_series() {
     "$@" \
     --warmup "$warmup" \
     --iterations "$iterations" \
-    --threads "$threads" \
+    "${common_args[@]}" \
     ${verbose_flag[@]+"${verbose_flag[@]}"})
   printf '%s\n' "$out"
   # Arithmetic mean: the same statistic as Go's ns/op, so the two wrapper
@@ -178,15 +197,15 @@ run_series() {
 }
 
 run_series "collate" --mode collate
-run_series "validate (collated)" --mode validate --validation-input collated \
+run_series "validate (collated)" "${validation_args[@]}" --validation-input collated \
   ${parallel_validation_flag[@]+"${parallel_validation_flag[@]}"}
-run_series "validate (preloaded)" --mode validate --validation-input preloaded \
+run_series "validate (preloaded)" "${validation_args[@]}" --validation-input preloaded \
   ${parallel_validation_flag[@]+"${parallel_validation_flag[@]}"}
 
 parallel_note=
 ((parallel == 1)) || parallel_note=", threads=$parallel"
 echo
-echo "results (mean of $iterations iterations, $block_tx transactions per block$parallel_note):"
+echo "results (mean of $iterations iterations, $block_tx transactions per block$parallel_note, signature_cache=$signature_cache, candidate_input=$candidate_input):"
 for entry in "${results[@]}"; do
   awk -F'|' -v tx="$block_tx" \
     '{ printf "  %-22s %9.2f ms/block  %8.1f us/tx  %7.0f tx/s\n", $1, $2, $2 * 1000 / tx, tx * 1000 / $2 }' \

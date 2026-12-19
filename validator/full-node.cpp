@@ -664,7 +664,9 @@ td::actor::Task<QuerySender> FullNodeImpl::get_query_sender(ShardIdFull shard_id
 
   auto protected_overlay = protected_overlays_.choose_overlay(shard_id).first;
   if (!protected_overlay.empty()) {
-    auto R = co_await td::actor::ask(protected_overlay, &FullNodeProtectedOverlay::get_query_sender).wrap();
+    auto R = co_await td::actor::ask(protected_overlay, &FullNodeProtectedOverlay::get_query_sender,
+                                     network_mode_ != NetworkMode::Isolated)
+                 .wrap();
     if (R.is_ok()) {
       co_return R.move_as_ok();
     }
