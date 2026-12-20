@@ -19,6 +19,7 @@
 #include <atomic>
 #include <barrier>
 #include <latch>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <openssl/sha.h>
@@ -1313,6 +1314,79 @@ TEST(TonDb, BocMultipleRoots) {
   }
 };
 
+TEST(TonDb, CellStorageRefcntFormat) {
+  const auto cell = CellBuilder().store_long(0x5a, 8).finalize();
+  const auto hash = cell->get_hash();
+  auto kv = std::make_shared<td::MemoryKeyValue>();
+  CellLoader loader(kv);
+  struct LeafCreator : ExtCellCreator {
+    td::Result<Ref<Cell>> ext_cell(Cell::LevelMask, td::Slice, td::Slice) override {
+      return td::Status::Error("Unexpected child of a leaf");
+    }
+  } creator;
+  constexpr auto small_max = std::numeric_limits<td::int32>::max();
+  constexpr auto large_min = td::uint64{small_max} + 1;
+  const struct {
+    td::uint64 count;
+    td::Slice raw_header;
+    td::Slice boc_header;
+  } cases[] = {
+      {1, "01000000", "ffffffff01000000"},
+      {small_max, "ffffff7f", "ffffffffffffff7f"},
+      {large_min, "feffffff0000008000000000", "fdffffff0000008000000000"},
+      {std::numeric_limits<td::uint64>::max(), "feffffffffffffffffffffff", "fdffffffffffffffffffffff"},
+  };
+  for (bool as_boc : {false, true}) {
+    const auto body =
+        as_boc ? std_boc_serialize(cell).move_as_ok().as_slice().str() : td::hex_decode("00025a").move_as_ok();
+    for (const auto &c : cases) {
+      const auto bytes = td::hex_decode(as_boc ? c.boc_header : c.raw_header).move_as_ok() + body;
+      ASSERT_EQ(bytes, CellStorer::serialize_value(c.count, cell, as_boc));
+      kv->set(hash.as_slice(), bytes).ensure();
+      ASSERT_EQ(c.count, loader.load_refcnt(hash.as_slice()).move_as_ok().refcnt());
+      auto loaded = loader.load(hash.as_slice(), true, creator).move_as_ok();
+      ASSERT_EQ(c.count, loaded.refcnt());
+      ASSERT_EQ(as_boc, loaded.stored_boc_);
+      ASSERT_EQ(hash, loaded.cell()->get_hash());
+    }
+    const auto small_value = CellStorer::serialize_value(small_max, cell, as_boc);
+    auto value = small_value;
+    CellStorer::merge_value_and_refcnt_diff(value, CellStorer::serialize_refcnt_diffs(1));
+    ASSERT_EQ(CellStorer::serialize_value(large_min, cell, as_boc), value);
+    CellStorer::merge_value_and_refcnt_diff(value, CellStorer::serialize_refcnt_diffs(-1));
+    ASSERT_EQ(small_value, value);
+
+    constexpr auto max_count = std::numeric_limits<td::uint64>::max();
+    value = CellStorer::serialize_value(max_count, cell, as_boc);
+    CellStorer::merge_value_and_refcnt_diff(value,
+                                            CellStorer::serialize_refcnt_diffs(std::numeric_limits<td::int64>::min()));
+    ASSERT_EQ(CellStorer::serialize_value(max_count >> 1, cell, as_boc), value);
+  }
+}
+
+TEST(TonDb, CellStorageRefcntOperands) {
+  auto operand = [](td::int64 diff) { return CellStorer::serialize_refcnt_diffs(diff); };
+  constexpr td::int64 low = std::numeric_limits<td::int32>::min();
+  constexpr td::int64 high = std::numeric_limits<td::int32>::max();
+  ASSERT_EQ(td::hex_decode("00000080").move_as_ok(), operand(low));
+  ASSERT_EQ(td::hex_decode("ffffff7f").move_as_ok(), operand(high));
+  ASSERT_EQ(td::hex_decode("ffffff7fffffffff").move_as_ok(), operand(low - 1));
+  ASSERT_EQ(td::hex_decode("0000008000000000").move_as_ok(), operand(high + 1));
+  for (auto diff : {low, high}) {
+    const auto step = diff < 0 ? -1 : 1;
+    auto combined = operand(diff);
+    ASSERT_TRUE(CellStorer::merge_refcnt_diffs(combined, operand(step)));
+    ASSERT_EQ(operand(diff + step), combined);
+    ASSERT_TRUE(CellStorer::merge_refcnt_diffs(combined, operand(-step)));
+    ASSERT_EQ(operand(diff), combined);
+  }
+  for (auto diff : {std::numeric_limits<td::int64>::min(), std::numeric_limits<td::int64>::max()}) {
+    auto combined = operand(diff);
+    ASSERT_TRUE(!CellStorer::merge_refcnt_diffs(combined, operand(diff < 0 ? -1 : 1)));
+    ASSERT_EQ(operand(diff), combined);
+  }
+}
+
 TEST(TonDb, InMemoryDynamicBocSimple) {
   auto counter = [] { return td::NamedThreadSafeCounter::get_default().get_counter("DataCell").sum(); };
   auto before = counter();
@@ -1360,7 +1434,6 @@ struct CellMerger : td::Merger {
   void merge_update_and_update(std::string &left_update, td::Slice right_update) override {
     LOG(ERROR) << "update_and_update";
     UNREACHABLE();
-    return CellStorer::merge_refcnt_diffs(left_update, right_update);
   }
 };
 struct CompactionFilterEraseEmptyValues : public rocksdb::CompactionFilter {
@@ -1387,31 +1460,46 @@ struct MergeOperatorAddCellRefcnt : public rocksdb::MergeOperator {
   }
   bool FullMergeV2(const MergeOperationInput &merge_in, MergeOperationOutput *merge_out) const override {
     CHECK(merge_in.existing_value);
-    auto &value = *merge_in.existing_value;
-    CHECK(merge_in.operand_list.size() >= 1);
-    td::Slice diff;
-    std::string diff_buf;
-    if (merge_in.operand_list.size() == 1) {
-      diff = to_td(merge_in.operand_list[0]);
-    } else {
-      diff_buf = merge_in.operand_list[0].ToString();
-      for (size_t i = 1; i < merge_in.operand_list.size(); ++i) {
-        CellStorer::merge_refcnt_diffs(diff_buf, to_td(merge_in.operand_list[i]));
-      }
-      diff = diff_buf;
+    CHECK(!merge_in.operand_list.empty());
+    // The total change can exceed int64 even when every intermediate count fits uint64.
+    merge_out->new_value = merge_in.existing_value->ToString();
+    for (const auto &operand : merge_in.operand_list) {
+      CellStorer::merge_value_and_refcnt_diff(merge_out->new_value, to_td(operand));
     }
-
-    merge_out->new_value = value.ToString();
-    CellStorer::merge_value_and_refcnt_diff(merge_out->new_value, diff);
     return true;
   }
   bool PartialMerge(const rocksdb::Slice & /*key*/, const rocksdb::Slice &left, const rocksdb::Slice &right,
                     std::string *new_value, rocksdb::Logger *logger) const override {
     *new_value = left.ToString();
-    CellStorer::merge_refcnt_diffs(*new_value, to_td(right));
-    return true;
+    return CellStorer::merge_refcnt_diffs(*new_value, to_td(right));
   }
 };
+
+TEST(TonDb, CellStorageRefcntRocksDb) {
+  auto path = td::mkdtemp(td::get_temporary_dir(), "test_celldb_refcnt").move_as_ok();
+  SCOPE_EXIT {
+    td::rmrf(path).ignore();
+  };
+  td::RocksDbOptions options;
+  options.merge_operator = std::make_shared<MergeOperatorAddCellRefcnt>();
+  const auto cell = CellBuilder().finalize();
+  const auto hash = cell->get_hash();
+  auto check_count = [&](td::RocksDb &db) {
+    CellLoader loader(db.snapshot());
+    ASSERT_EQ((td::uint64{1} << 63) + 1, loader.load_refcnt(hash.as_slice()).move_as_ok().refcnt());
+  };
+  {
+    auto db = td::RocksDb::open(path, options).move_as_ok();
+    // A legacy raw leaf with count 1, followed by a legacy 4-byte operand and a wide operand.
+    db.set(hash.as_slice(), td::hex_decode("010000000000").move_as_ok()).ensure();
+    db.merge(hash.as_slice(), td::hex_decode("01000000").move_as_ok()).ensure();
+    db.merge(hash.as_slice(), CellStorer::serialize_refcnt_diffs(std::numeric_limits<td::int64>::max())).ensure();
+    check_count(db);
+    db.flush().ensure();
+  }
+  auto reopened = td::RocksDb::open(path, options).move_as_ok();
+  check_count(reopened);
+}
 
 struct DB {
   std::unique_ptr<DynamicBagOfCellsDb> dboc;
@@ -1624,6 +1712,30 @@ struct BocOptions {
     return sb.as_cslice().str();
   }
 };
+
+TEST(TonDb, DynamicBocUint64Refcnt) {
+  auto check = [](auto backend) {
+    BocOptions options;
+    options.options = backend;
+    auto kv = options.create_kv({});
+    constexpr auto max_count = std::numeric_limits<td::uint64>::max();
+    auto cell = CellBuilder().finalize();
+    auto hash = cell->get_hash();
+    CellStorer(*kv).set(max_count, cell, false).ensure();
+    auto db = options.create_db(DB{.dboc = {}, .kv = kv}, 1);
+    auto root = db.dboc->load_root(hash.as_slice()).move_as_ok();
+    CellLoader loader(kv);
+    db.dboc->dec(root);
+    options.commit(db);
+    ASSERT_EQ(max_count - 1, loader.load_refcnt(hash.as_slice()).move_as_ok().refcnt());
+    db.dboc->inc(root);
+    options.commit(db);
+    ASSERT_EQ(max_count, loader.load_refcnt(hash.as_slice()).move_as_ok().refcnt());
+  };
+  check(BocOptions::CreateV1Options{});
+  check(BocOptions::CreateV2Options{.extra_threads = 0});
+  check(BocOptions::CreateInMemoryOptions{.extra_threads = 0, .verbose = false});
+}
 
 struct BocTestMatrix {
   std::vector<std::pair<int, int>> compress_depth_ranges = {{0, 5}, {5, 5}, {0, 0}};

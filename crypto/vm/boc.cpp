@@ -1156,7 +1156,7 @@ td::Result<CellStorageStat::CellInfo> CellStorageStat::add_used_storage(Ref<vm::
       return ins.first->second;
     }
   }
-  vm::CellSlice cs{vm::NoVm{}, cell};
+  CellSlice cs = load_cell_slice_special(cell);
   TRY_RESULT(res, add_used_storage(std::move(cs), kill_dup, skip_count_root));
   if (kill_dup) {
     seen[cell->get_hash()] = res;
@@ -1274,7 +1274,7 @@ void NewCellStorageStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool need_st
   if (!need_proof_stat && !need_stat && !need_left_mu_stat) {
     return;
   }
-  CellSlice cs{NoVm{}, std::move(cell)};
+  CellSlice cs = load_cell_slice_special(std::move(cell));
   if (need_stat) {
     stat_.bits += cs.size();
   }

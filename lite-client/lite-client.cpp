@@ -4511,7 +4511,7 @@ static bool visit(Ref<vm::Cell> cell) {
   if (cell.is_null()) {
     return true;
   }
-  vm::CellSlice cs{vm::NoVm{}, std::move(cell)};
+  vm::CellSlice cs = vm::load_cell_slice_special(std::move(cell));
   return visit(cs);
 }
 

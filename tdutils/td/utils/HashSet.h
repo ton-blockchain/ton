@@ -18,7 +18,7 @@
 */
 #pragma once
 
-#include "td/utils/Hash.h"
+#include "td/utils/HashTableUtils.h"
 
 #if TD_HAVE_ABSL
 #include <absl/container/flat_hash_set.h>
@@ -30,14 +30,14 @@
 namespace td {
 
 #if TD_HAVE_ABSL
-template <class Key, class H = Hash<Key>, class E = std::equal_to<>>
+template <class Key, class H = TableHash<Key>, class E = std::equal_to<>>
 using HashSet = absl::flat_hash_set<Key, H, E>;
-template <class Key, class H = Hash<Key>, class E = std::equal_to<>>
+template <class Key, class H = TableHash<Key>, class E = std::equal_to<>>
 using NodeHashSet = absl::node_hash_set<Key, H, E>;
 #else
-template <class Key, class H = Hash<Key>, class E = std::equal_to<>>
+template <class Key, class H = TableHash<Key>, class E = std::equal_to<>>
 using HashSet = std::unordered_set<Key, H, E>;
-template <class Key, class H = Hash<Key>, class E = std::equal_to<>>
+template <class Key, class H = TableHash<Key>, class E = std::equal_to<>>
 using NodeHashSet = HashSet<Key, H, E>;
 #endif
 

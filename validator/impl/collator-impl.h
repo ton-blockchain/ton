@@ -131,6 +131,7 @@ class Collator final : public td::actor::Actor {
   ton::UnixTime now_;
   ton::UnixTime prev_now_;
   ton::UnixTime now_upper_limit_{~0U};
+  ton::UnixTime now_lower_limit_{0};
   td::uint64 now_ms_;
   unsigned out_msg_queue_ops_{};
   Ref<MasterchainStateQ> mc_state_;
@@ -444,7 +445,7 @@ class Collator final : public td::actor::Actor {
 
   AccountStorageDict* current_tx_storage_dict_ = nullptr;
 
-  void on_cell_loaded(const vm::LoadedCell& cell);
+  void on_cell_loaded(const vm::LoadedCell& cell, bool& repeat_callback);
   void set_current_tx_storage_dict(const block::Account& account);
 };
 

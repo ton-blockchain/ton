@@ -22,8 +22,8 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 
+#include "td/utils/HashMap.h"
 #include "td/utils/Slice.h"
 #include "tonlib/Client.h"
 
@@ -42,7 +42,7 @@ class ClientJson final {
  private:
   Client client_;
   std::mutex mutex_;  // for extra_
-  std::unordered_map<std::int64_t, std::string> extra_;
+  td::HashMap<std::int64_t, std::string> extra_;
   std::atomic<std::uint64_t> extra_id_{1};
 };
 

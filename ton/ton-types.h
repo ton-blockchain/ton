@@ -483,6 +483,10 @@ struct NewConsensusConfig {
 
   bool full_collated_data_enabled = false;
 
+  bool twostep_sign_overlay_id() const {
+    return protocol_version >= 3;
+  }
+
   // When adding a new noncritical parameters, also add it to consensus.simplex.noncriticalParams TL scheme
   // clang-format off
 #define ENUMERATE_NONCRITICAL_PARAMS(uint32_fn, double_fn, duration_fn) \

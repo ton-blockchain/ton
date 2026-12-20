@@ -1251,12 +1251,6 @@ void FullNodeImpl::start_up() {
       td::actor::send_closure(id_, &FullNodeImpl::download_archive, masterchain_seqno, shard_prefix, std::move(tmp_dir),
                               timeout, std::move(promise));
     }
-    void download_out_msg_queue_proof(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                      block::ImportedMsgQueueLimits limits, td::Timestamp timeout,
-                                      td::Promise<std::vector<td::Ref<OutMsgQueueProof>>> promise) override {
-      promise.set_error(td::Status::Error("not implemented"));
-    }
-
     void new_key_block(BlockHandle handle) override {
       td::actor::send_closure(id_, &FullNodeImpl::new_key_block, std::move(handle));
     }

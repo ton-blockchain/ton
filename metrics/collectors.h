@@ -15,10 +15,10 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "td/utils/HashMap.h"
 #include "td/utils/check.h"
 #include "td/utils/int_types.h"
 #include "td/utils/logging.h"
@@ -419,7 +419,7 @@ class DynLabel {
   }
 
  private:
-  std::unordered_map<Value, Inner> values_;
+  td::NodeHashMap<Value, Inner> values_;
 };
 
 // ===== Leaf nodes =====

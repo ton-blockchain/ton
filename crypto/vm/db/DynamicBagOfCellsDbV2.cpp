@@ -1,3 +1,4 @@
+#include <limits>
 #include <optional>
 
 #include "td/utils/ThreadSafeCounter.h"
@@ -241,18 +242,16 @@ struct CellInfo {
     // db_ref_cnt and in_db are correct
     bool sync_with_db{false};
 
-    // ignore if sync_with_db is false
-    td::int32 db_ref_cnt{0};
-    td::int32 db_refcnt_fixup{0};
-
     // if true - cell is definitely in db
     // if false - we know that cell is not in db only is sync_with_db=true
     bool in_db{false};
 
-    // diff to be applied
+    td::uint64 db_ref_cnt{0};
+    // Positive increments committed since the snapshot, before the count was read.
+    td::uint64 db_refcnt_fixup{0};
   };
   AtomicPod<State> state;
-  std::atomic<td::int32> ref_cnt_diff{0};
+  std::atomic<td::int64> ref_cnt_diff{0};
 
   std::atomic<bool> visited{false};
   td::unique_ptr<InDbInfo> in_db_info_ptr;
@@ -291,13 +290,17 @@ struct CellInfo {
   void in_db_info_destroy() {
     in_db_info_ptr = nullptr;
   }
-  td::int32 inc_ref_cnt() {
-    return ref_cnt_diff.fetch_add(1, std::memory_order_relaxed) + 1;
+  td::int64 inc_ref_cnt() {
+    auto prev = ref_cnt_diff.fetch_add(1, std::memory_order_relaxed);
+    CHECK(prev != std::numeric_limits<td::int64>::max());
+    return prev + 1;
   }
-  td::int32 dec_ref_cnt() {
-    return ref_cnt_diff.fetch_sub(1, std::memory_order_relaxed) - 1;
+  td::int64 dec_ref_cnt() {
+    auto prev = ref_cnt_diff.fetch_sub(1, std::memory_order_relaxed);
+    CHECK(prev != std::numeric_limits<td::int64>::min());
+    return prev - 1;
   }
-  td::int32 get_ref_cnt_diff() const {
+  td::int64 get_ref_cnt_diff() const {
     return ref_cnt_diff.load(std::memory_order_relaxed);
   }
 
@@ -324,7 +327,7 @@ struct CellInfo {
       return state;
     });
   }
-  void synced_with_db(td::int32 db_ref_cnt) {
+  void synced_with_db(td::uint64 db_ref_cnt) {
     state.update([&](State state) -> std::optional<State> {
       if (state.sync_with_db) {
         CHECK(state.in_db);
@@ -346,13 +349,12 @@ struct CellInfo {
         return {};
       }
       if (state.sync_with_db) {
-        state.db_ref_cnt += diff;
-        CHECK(state.db_ref_cnt >= 0);
+        state.db_ref_cnt = apply_refcnt_diff(state.db_ref_cnt, diff);
         state.in_db = state.db_ref_cnt > 0;
       } else {
         CHECK(diff > 0);
         state.in_db = true;
-        state.db_refcnt_fixup += diff;
+        state.db_refcnt_fixup = apply_refcnt_diff(state.db_refcnt_fixup, diff);
       }
       return state;
     });
@@ -648,7 +650,7 @@ struct CellInfoStorage {
     return lock(hash)->hash_table.get_if_exists(hash);
   }
 
-  CellInfo &create_cell_info_from_db(Ref<DataCell> data_cell, td::int32 ref_cnt) {
+  CellInfo &create_cell_info_from_db(Ref<DataCell> data_cell, td::uint64 ref_cnt) {
     auto &info = create_cell_info_from_data_cell(std::move(data_cell));
     info.synced_with_db(ref_cnt);
     return info;
@@ -1199,6 +1201,7 @@ class DynamicBagOfCellsDbImplV2 : public DynamicBagOfCellsDb {
         stats_.kv_read_found.inc();
 
         state.in_db = true;
+        CHECK(load_result.refcnt() <= std::numeric_limits<td::uint64>::max() - state.db_refcnt_fixup);
         state.db_ref_cnt = load_result.refcnt() + state.db_refcnt_fixup;
         if (load_result.cell().not_null()) {
           info.cell->set_data_cell(std::move(load_result.cell()));
@@ -1416,13 +1419,12 @@ class DynamicBagOfCellsDbImplV2 : public DynamicBagOfCellsDb {
         stats_.dec_loaded.inc();
         CHECK(ref_cnt_diff == 0 || state.in_db);
       }
-      auto ref_cnt = state.db_ref_cnt + ref_cnt_diff;
+      auto ref_cnt = apply_refcnt_diff(state.db_ref_cnt, ref_cnt_diff);
       if (ref_cnt > 0) {
         LOG_IF(INFO, dbg) << "DEC " << ref_cnt << "\n\t" << info;
       } else {
         LOG_IF(ERROR, dbg) << "DEC " << ref_cnt << "\n\t" << info;
       }
-      CHECK(ref_cnt >= 0);
       if (ref_cnt > 0) {
         break;
       }
@@ -1461,7 +1463,7 @@ class DynamicBagOfCellsDbImplV2 : public DynamicBagOfCellsDb {
         }
         */
       }
-      if (ref_cnt_diff < 0 && state.sync_with_db && state.db_ref_cnt + ref_cnt_diff == 0) {
+      if (ref_cnt_diff < 0 && apply_refcnt_diff(state.db_ref_cnt, ref_cnt_diff) == 0) {
         // Erase is better than Merge+CompactionFilter
         // So I see no reason for CompactionFilter at all
         worker.add_result({.type = CellStorer::Diff::Erase, .key = info->cell->get_hash()});
@@ -1472,10 +1474,10 @@ class DynamicBagOfCellsDbImplV2 : public DynamicBagOfCellsDb {
           CHECK(state.sync_with_db);
           auto data_cell = info->cell->load_cell().move_as_ok().data_cell;
           stats_.diff_full.inc();
-          worker.add_result(
-              {.type = CellStorer::Diff::Set,
-               .key = info->cell->get_hash(),
-               .value = CellStorer::serialize_value(ref_cnt_diff + state.db_ref_cnt, data_cell, should_compress)});
+          worker.add_result({.type = CellStorer::Diff::Set,
+                             .key = info->cell->get_hash(),
+                             .value = CellStorer::serialize_value(apply_refcnt_diff(state.db_ref_cnt, ref_cnt_diff),
+                                                                  data_cell, should_compress)});
         } else {
           stats_.diff_ref_cnt.inc();
           worker.add_result({.type = CellStorer::Diff::Merge,
@@ -1493,7 +1495,7 @@ class DynamicBagOfCellsDbImplV2 : public DynamicBagOfCellsDb {
       state = cell_db_reader_->sync_with_db(*info, true).first;
     }
     CHECK(state.sync_with_db);
-    auto new_ref_cnt = ref_cnt_diff + state.db_ref_cnt;
+    auto new_ref_cnt = apply_refcnt_diff(state.db_ref_cnt, ref_cnt_diff);
 
     if (ref_cnt_diff < 0) {
       stats_.dec_save.inc();

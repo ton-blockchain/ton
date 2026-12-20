@@ -90,7 +90,7 @@ class AccountStorageStat {
     td::int32 dict_refcnt_diff = 0;
   };
 
-  td::HashMap<vm::CellHash, Entry, std::hash<vm::CellHash>> cache_;
+  td::HashMap<vm::CellHash, Entry> cache_;
 
   Entry &get_entry(const Ref<vm::Cell> &cell);
   td::Status fetch_from_dict(Entry &e);
