@@ -21,6 +21,8 @@ struct SlotState {
   }
 
   std::optional<CandidateRef> pending_block;
+  // Cancelled when finalization advances past this slot
+  td::CancellationTokenSource validation_cancellation;
   std::optional<CandidateId> voted_notar;
   std::optional<CandidateId> notar_cert;
   bool voted_skip = false;
@@ -98,6 +100,7 @@ class ConsensusImpl : public td::actor::SpawnsWith<Bus>, public td::actor::Conne
   }
 
   void tear_down() override {
+    state_.reset();
     our_validated_blocks_.clear();
   }
 
@@ -224,7 +227,14 @@ class ConsensusImpl : public td::actor::SpawnsWith<Bus>, public td::actor::Conne
     if (candidate->collated_by(*owning_bus()) != owning_bus()->local_adnl_id) {
       owning_bus().publish<TraceEvent>(stats::CandidateReceived::create(candidate, false));
     }
-    try_notarize(*slot).start().detach();
+    auto task = try_notarize(candidate, slot->state->validation_cancellation.get_cancellation_token()).start();
+    td::connect(
+        [id = candidate->id](td::Result<> R) {
+          if (R.is_error() && R.error().code() != ErrorCode::cancelled) {
+            LOG(ERROR) << "Failed to notarize " << id << ": " << R.error();
+          }
+        },
+        std::move(task));
   }
 
  private:
@@ -245,8 +255,7 @@ class ConsensusImpl : public td::actor::SpawnsWith<Bus>, public td::actor::Conne
     co_return {};
   }
 
-  td::actor::Task<> try_notarize(State::SlotRef slot) {
-    const auto& candidate = *slot.state->pending_block;
+  td::actor::Task<> try_notarize(CandidateRef candidate, td::CancellationToken cancellation_token) {
     auto store_candidate = owning_bus().publish<StoreCandidate>(candidate).start();
 
     std::vector<td::actor::Task<ChainStateData>> tasks;
@@ -266,8 +275,9 @@ class ConsensusImpl : public td::actor::SpawnsWith<Bus>, public td::actor::Conne
       }
     }
 
+    co_await cancellation_token.check();
     auto validation_result = co_await owning_bus().publish<ValidationRequest>(
-        candidate, parent.prev_block_ids, parent.prev_state_roots, parent.is_prev_normal_tip);
+        candidate, parent.prev_block_ids, parent.prev_state_roots, parent.is_prev_normal_tip, cancellation_token);
 
     if (validation_result.has<CandidateReject>()) {
       LOG(WARNING) << "Candidate " << candidate->id
@@ -275,13 +285,14 @@ class ConsensusImpl : public td::actor::SpawnsWith<Bus>, public td::actor::Conne
       // FIXME: Report misbehavior
       co_return {};
     }
-    our_validated_blocks_[slot.i].set(ValidatedBlockInfo{
+    our_validated_blocks_[candidate->id.slot].set(ValidatedBlockInfo{
         .candidate_id = candidate->id,
         .block_id = candidate->block_id(),
         .gen_utime_exact =
             candidate->is_empty() ? parent.gen_utime_exact : validation_result.get<CandidateAccept>().ok_from_utime,
     });
     co_await std::move(store_candidate);
+    co_await cancellation_token.check();
 
     // When we validated block after wait_for_parent_optimistic, we still need WaitForParent before voting
     if (auto maybe_misbehavior = co_await owning_bus().publish<WaitForParent>(candidate)) {
@@ -289,10 +300,14 @@ class ConsensusImpl : public td::actor::SpawnsWith<Bus>, public td::actor::Conne
       co_return {};
     }
 
-    slot.state->voted_notar = candidate->id;
+    auto slot = state_->slot_at(candidate->id.slot);
+    if (!slot) {
+      co_return {};
+    }
+    slot->state->voted_notar = candidate->id;
 
     owning_bus().publish<BroadcastVote>(NotarizeVote{candidate->id}).start().detach();
-    try_vote_final(slot);  // If we've observed NotarCert already, it might be possible to vote final.
+    try_vote_final(*slot);  // If we've observed NotarCert already, it might be possible to vote final.
     co_return {};
   }
 

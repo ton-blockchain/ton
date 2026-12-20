@@ -19,6 +19,7 @@
 #include "block/block-parse.h"
 #include "block/mc-config.h"
 #include "ton/ton-io.hpp"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 
 #include "wait-block-data.hpp"
@@ -66,11 +67,7 @@ td::Result<td::Ref<vm::Cell>> WaitBlockData::generate_block_proof_root(BlockIdEx
     return td::Status::Error(PSTRING() << "non-masterchain block header of " << id << " announces this block to be "
                                        << "a key block");
   }
-
-  vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-  if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4 && upd_cs.size_ext() == 0x20228)) {
-    return td::Status::Error("invalid Merkle update in block");
-  }
+  TRY_STATUS_PREFIX(vm::AnyMerkleUpdate::unpack_validate_header(blk.state_update), "invalid Merkle update in block: ");
 
   if (info.key_block) {
     block::gen::McBlockExtra::Record mc_extra;

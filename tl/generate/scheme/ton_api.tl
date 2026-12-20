@@ -509,7 +509,6 @@ db.files.package.value package_id:int key:Bool temp:Bool firstblocks:(vector db.
 
 db.event.blockApplied block_id:tonNode.blockIdExt = db.Event;
 db.event.blockSigned block_id:tonNode.blockIdExt = db.Event;
-db.event.blockCandidateReceived block_id:tonNode.blockIdExt = db.Event;
 
 ---functions---
 

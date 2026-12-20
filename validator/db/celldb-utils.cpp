@@ -18,6 +18,7 @@
 #include "impl/accept-block.hpp"
 #include "td/actor/MultiPromise.h"
 #include "td/utils/HashMap.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleUpdate.h"
 #include "vm/db/CellStorage.h"
 
@@ -41,10 +42,11 @@ void calculate_permanent_celldb_update(const std::map<BlockIdExt, td::Ref<BlockD
         promise->set_error(td::Status::Error("cannot unpack Block record"));
         return;
       }
-      TRY_STATUS_PROMISE(*promise, vm::MerkleUpdate::validate(rec.state_update));
-      bool spec;
-      vm::CellSlice update_cs = vm::load_cell_slice_special(rec.state_update, spec);
-      td::Ref<vm::Cell> new_state_root = update_cs.prefetch_ref(1);
+      TRY_RESULT_PROMISE(*promise, header, vm::AnyMerkleUpdate::unpack_validate_header(rec.state_update));
+      if (!header.is_compact) {
+        TRY_STATUS_PROMISE(*promise, vm::MerkleUpdate::validate(rec.state_update));
+      }
+      auto new_state_root = header.new_root;
       td::HashMap<vm::CellHash, int> visited;
       PermanentCellDbUpdate update{
           .block_id = block->block_id(),
@@ -90,13 +92,7 @@ td::Result<RootHash> unpack_block_state_root_hash(Ref<BlockData> block) {
   if (!block::gen::unpack_cell(block->root_cell(), rec)) {
     return td::Status::Error("cannot unpack Block record");
   }
-  bool spec;
-  vm::CellSlice update_cs = vm::load_cell_slice_special(rec.state_update, spec);
-  if (update_cs.special_type() != vm::CellTraits::SpecialType::MerkleUpdate) {
-    return td::Status::Error("invalid Merkle update in block");
-  }
-  Ref<vm::Cell> new_state_root = update_cs.prefetch_ref(1);
-  return new_state_root->get_hash(0).bits();
+  return vm::AnyMerkleUpdate::get_new_state_hash(rec.state_update);
 }
 
 td::Result<Ref<vm::Cell>> apply_block_to_prev_states(Ref<BlockData> block, std::vector<Ref<vm::Cell>> prev_roots,
@@ -114,7 +110,7 @@ td::Result<Ref<vm::Cell>> apply_block_to_prev_states(Ref<BlockData> block, std::
   if (!block::gen::unpack_cell(block->root_cell(), rec)) {
     return td::Status::Error("failed to unpack block");
   }
-  return vm::MerkleUpdate::apply(prev_root, rec.state_update, hint);
+  return vm::AnyMerkleUpdate::apply(prev_root, rec.state_update, hint);
 }
 
 td::Result<td::Ref<vm::Cell>> build_next_state(Ref<BlockData> block, vm::CellDbReader& cell_db_reader,
@@ -125,8 +121,10 @@ td::Result<td::Ref<vm::Cell>> build_next_state(Ref<BlockData> block, vm::CellDbR
   if (!block::gen::unpack_cell(block->root_cell(), rec)) {
     return td::Status::Error("failed to unpack Block");
   }
-  TRY_STATUS(vm::MerkleUpdate::validate(rec.state_update));
-  vm::CellSlice merkle_update{vm::NoVm{}, rec.state_update};
+  TRY_RESULT(header, vm::AnyMerkleUpdate::unpack_validate_header(rec.state_update));
+  if (!header.is_compact) {
+    TRY_STATUS(vm::MerkleUpdate::validate(rec.state_update));
+  }
 
   Ref<vm::Cell> prev_root;
   if (prev_roots.size() == 1) {
@@ -137,14 +135,8 @@ td::Result<td::Ref<vm::Cell>> build_next_state(Ref<BlockData> block, vm::CellDbR
       return td::Status::Error("failed to pack split state root");
     }
   }
-  if (prev_root->get_hash() != merkle_update.prefetch_ref(0)->get_hash(0)) {
-    return td::Status::Error("prev state root hash mismatch");
-  }
-  if (prev_root->get_depth() != merkle_update.prefetch_ref(0)->get_depth(0)) {
-    return td::Status::Error("prev state root depth mismatch");
-  }
-
-  Ref<vm::Cell> proof_root = merkle_update.prefetch_ref(1);
+  TRY_STATUS(vm::AnyMerkleUpdate::may_apply(prev_root, rec.state_update));
+  TRY_RESULT(proof_root, vm::AnyMerkleUpdate::get_new_root_raw(rec.state_update))
 
   class BuildNextState {
    public:
@@ -153,24 +145,22 @@ td::Result<td::Ref<vm::Cell>> build_next_state(Ref<BlockData> block, vm::CellDbR
     }
 
     td::Result<Ref<vm::Cell>> dfs(Ref<vm::Cell> cell, unsigned merkle_depth) {
+      auto hash = cell->get_hash(merkle_depth);
+      if (auto it = ready_cells_.find(hash); it != ready_cells_.end()) {
+        return it->second;
+      }
       vm::CellSlice cs(vm::NoVm(), cell);
       if (cs.special_type() == vm::Cell::SpecialType::PrunnedBranch) {
         if (cell->get_level() == merkle_depth + 1) {
-          vm::CellHash hash = cell->get_hash(merkle_depth);
           if (hint_ != nullptr) {
             hint_->prev_state_cells.insert(hash);
           }
           auto result = cell_db_reader_.create_unloaded_cell(cell, merkle_depth);
-          if (result->get_hash() != hash) {
-            return td::Status::Error("prunned branch hash mismatch");
-          }
-          return result;
+          TRY_BOOL_MSG(result->get_hash() == hash, "prunned branch hash mismatch (1)");
+          return ready_cells_[hash] = result;
         }
-        return cell;
-      }
-      Key key{cell->get_hash(), merkle_depth};
-      if (auto it = ready_cells_.find(key); it != ready_cells_.end()) {
-        return it->second;
+        TRY_BOOL_MSG(cell->get_hash() == hash, "prunned branch hash mismatch (2)");
+        return ready_cells_[hash] = cell;
       }
 
       int child_merkle_depth = cs.child_merkle_depth(merkle_depth);
@@ -185,16 +175,14 @@ td::Result<td::Ref<vm::Cell>> build_next_state(Ref<BlockData> block, vm::CellDbR
         return true;
       };
       auto res = cb.finalize_novm(cs.is_special(), std::move(hash_hint));
-      ready_cells_.emplace(key, res);
-      return res;
+      TRY_BOOL_MSG(res->get_hash() == hash, "cell hash mismatch");
+      return ready_cells_[hash] = res;
     }
 
    private:
     vm::CellDbReader& cell_db_reader_;
     vm::StoreCellHint* hint_;
-
-    using Key = std::pair<vm::CellHash, unsigned>;
-    td::HashMap<Key, Ref<vm::Cell>> ready_cells_;
+    td::HashMap<vm::CellHash, Ref<vm::Cell>> ready_cells_;
   };
 
   TRY_RESULT(result, BuildNextState(cell_db_reader, hint).dfs(proof_root, 0));

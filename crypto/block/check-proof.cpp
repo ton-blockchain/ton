@@ -23,6 +23,7 @@
 #include "openssl/digest.hpp"
 #include "ton/ton-io.hpp"
 #include "ton/ton-shard.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 
 #include "Ed25519.h"
@@ -54,12 +55,7 @@ td::Status check_block_header_proof(td::Ref<vm::Cell> root, ton::BlockIdExt blki
     *save_lt = info.end_lt;
   }
   if (store_state_hash_to) {
-    vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-    if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-          && upd_cs.size_ext() == 0x20228)) {
-      return td::Status::Error("invalid Merkle update in block header");
-    }
-    auto upd_hash = upd_cs.prefetch_ref(1)->get_hash(0);
+    TRY_RESULT(upd_hash, vm::AnyMerkleUpdate::get_new_state_hash(blk.state_update));
     if (!check_state_hash) {
       *store_state_hash_to = upd_hash.bits();
     } else if (store_state_hash_to->compare(upd_hash.bits())) {
