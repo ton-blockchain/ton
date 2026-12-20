@@ -209,6 +209,31 @@ class MerkleUpdateLeftStat {
   td::uint64 proof_size_ = 0;
 };
 
+class CompactMerkleUpdateRightStat {
+ public:
+  explicit CompactMerkleUpdateRightStat(CellUsageTree* usage_tree) : usage_tree_(usage_tree) {
+  }
+
+  td::Status add_root(Ref<Cell> root);
+  td::uint64 estimate_size() const;
+
+ private:
+  struct Entry {
+    td::uint32 depths = 0, incoming_refs = 0, unloaded_depths = 0;
+    td::uint32 body_bytes = 0, prune_bytes = 0;
+    bool is_root = false, tracked = false;
+
+    td::uint32 estimate_size() const;
+  };
+
+  CellUsageTree* usage_tree_;
+  td::HashMap<Ref<Cell>, td::uint32, RefCellHash> visited_;  // cell -> merkle depth bitmask
+  td::HashMap<CellHash, Entry> entries_;
+  td::uint64 total_size_ = 0;
+
+  td::Status dfs(Ref<Cell> cell, unsigned merkle_depth, bool new_ref);
+};
+
 struct CellSerializationInfo {
   bool special;
   Cell::LevelMask level_mask;

@@ -29,6 +29,7 @@
 #include "td/utils/tl_storers.h"
 #include "ton/ton-io.hpp"
 #include "ton/ton-shard.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/fmt.hpp"
 
 namespace block {
@@ -748,7 +749,8 @@ td::uint64 BlockLimitStatus::estimate_block_size(const vm::NewCellStorageStat::S
   }
   return 2000 + (sum.bits >> 3) + sum.cells * 12 + sum.internal_refs * 3 + sum.external_refs * 40 + transactions * 200 +
          (extra ? 200 : 0) + extra_out_msgs * 300 + public_library_diff * 700 + pending_msg_descrs * 160 +
-         merkle_update_left_stat.estimate_proof_size();
+         (compact_merkle_update ? merkle_update_right_stat.estimate_size()
+                                : merkle_update_left_stat.estimate_proof_size());
 }
 
 int BlockLimitStatus::classify() const {
@@ -2168,12 +2170,7 @@ td::Status check_block_header(Ref<vm::Cell> block_root, const ton::BlockIdExt& i
     return td::Status::Error("block has invalid not_master flag in its (Merkelized) header");
   }
   if (store_shard_hash_to) {
-    vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-    if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-          && upd_cs.size_ext() == 0x20228)) {
-      return td::Status::Error("invalid Merkle update in block header");
-    }
-    auto upd_hash = upd_cs.prefetch_ref(1)->get_hash(0);
+    TRY_RESULT(upd_hash, vm::AnyMerkleUpdate::get_new_state_hash(blk.state_update));
     *store_shard_hash_to = upd_hash.bits();
   }
   return td::Status::OK();

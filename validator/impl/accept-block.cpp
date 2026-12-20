@@ -26,6 +26,7 @@
 #include "validator/invariants.hpp"
 #include "vm/boc.h"
 #include "vm/cells.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 
 #include "accept-block.hpp"
@@ -197,11 +198,12 @@ bool AcceptBlockQuery::create_new_proof() {
     return fatal_error("non-masterchain block header of "s + id_.to_str() + " announces this block to be a key block");
   }
   // 3. check state update
-  vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-  if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-        && upd_cs.size_ext() == 0x20228)) {
-    return fatal_error("invalid Merkle update in block");
+  auto r_state_update = vm::AnyMerkleUpdate::unpack_validate_header(blk.state_update);
+  if (r_state_update.is_error()) {
+    return fatal_error("invalid Merkle update in block: " + r_state_update.error().message().str());
   }
+  state_old_hash_ = r_state_update.ok().old_hash;
+  state_hash_ = r_state_update.ok().new_hash;
   // 4. visit validator-set related fields in key blocks
   if (is_key_block_) {
     block::gen::McBlockExtra::Record mc_extra;
@@ -226,9 +228,7 @@ bool AcceptBlockQuery::create_new_proof() {
     return fatal_error("cannot create proof");
   }
   auto proof = r_proof.move_as_ok();
-  // 6. extract some information from state update
-  state_old_hash_ = upd_cs.prefetch_ref(0)->get_hash(0).bits();
-  state_hash_ = upd_cs.prefetch_ref(1)->get_hash(0).bits();
+  // 6. extract some information from block header
   lt_ = info.end_lt;
   created_at_ = info.gen_utime;
   if (is_masterchain() && !is_key_block_) {

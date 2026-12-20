@@ -816,7 +816,7 @@ class ValidatorManagerImpl : public ValidatorManager {
   td::actor::ActorOwn<DbEventPublisher> db_event_publisher_;
 
   struct NonfinalGroupInfo {
-    BlockIdExt last_accepted, last_candidate;
+    BlockIdExt last_accepted;
   };
   std::map<std::pair<ShardIdFull, CatchainSeqno>, NonfinalGroupInfo> nonfinal_info_;
 

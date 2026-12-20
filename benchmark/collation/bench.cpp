@@ -45,7 +45,7 @@
 #include "validator/manager-hardfork.hpp"
 #include "validator/validator-options.hpp"
 #include "vm/boc.h"
-#include "vm/cells/MerkleUpdate.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/vm.h"
 
 namespace bench::collation {
@@ -957,9 +957,9 @@ td::Status verify_transfer_outcome(const ton::BlockCandidate& candidate, const F
   if (!block::gen::unpack_cell(block_data->root_cell(), block_record)) {
     return td::Status::Error("cannot unpack golden candidate block");
   }
-  TRY_STATUS(vm::MerkleUpdate::validate(block_record.state_update));
-  TRY_STATUS(vm::MerkleUpdate::may_apply(fixture.state_root, block_record.state_update));
-  TRY_RESULT(next_state_root, vm::MerkleUpdate::apply(fixture.state_root, block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::unpack_validate_header(block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::may_apply(fixture.state_root, block_record.state_update));
+  TRY_RESULT(next_state_root, vm::AnyMerkleUpdate::apply(fixture.state_root, block_record.state_update));
   if (fixture.expected_successor_state_root &&
       td::Bits256{next_state_root->get_hash().bits()} != fixture.expected_successor_state_root.value()) {
     return td::Status::Error(PSLICE() << "candidate successor state root " << next_state_root->get_hash().to_hex()

@@ -64,6 +64,7 @@
 #include "vm/boc.h"
 #include "vm/cells.h"
 #include "vm/cells/CellString.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 #include "vm/cells/MerkleUpdate.h"
 #include "vm/db/CellStorage.h"
@@ -793,12 +794,18 @@ auto gen_merkle_update(Ref<Cell> cell, td::Random::Xorshift128plus &rnd, bool wi
   return std::make_tuple(new_cell, update, usage_tree);
 };
 
-void check_merkle_update(Ref<Cell> A, Ref<Cell> B, Ref<Cell> AB) {
+void check_merkle_update(Ref<Cell> A, Ref<Cell> B, Ref<Cell> AB, bool compact = false) {
   CHECK(AB.not_null());
   CHECK(A.not_null());
-  MerkleUpdate::may_apply(A, AB).ensure();
-  MerkleUpdate::validate(AB).ensure();
-  auto got_B = MerkleUpdate::apply(A, AB).move_as_ok();
+  Ref<Cell> got_B;
+  if (compact) {
+    CompactMerkleUpdate::unpack_validate_header(AB).ensure();
+    got_B = CompactMerkleUpdate::apply(A, AB).ensure().move_as_ok();
+  } else {
+    MerkleUpdate::may_apply(A, AB).ensure();
+    MerkleUpdate::validate(AB).ensure();
+    got_B = MerkleUpdate::apply(A, AB).ensure().move_as_ok();
+  }
   ASSERT_EQ(B->get_hash(), got_B->get_hash());
 };
 
@@ -846,21 +853,47 @@ Ref<Cell> follow_chain(Ref<Cell> cell, unsigned length) {
   return cell;
 }
 
+// MerkleUpdateEstimation tests (names below omit the common prefix):
+//   RebuiltCell              - replace a rebuilt cell with an old-state reference of the same hash.
+//   DifferentUsagePaths      - reach the same old cell through a short and a long usage path.
+//   OldMerkleDepths          - reuse an old cell reached through two nested proofs.
+//   NewMerkleDepths          - share a new chain ending in an old cell at depths 2, 1 and 0.
+//   NewMerkleDepthsNoPrunned - share a wholly new chain at the same three depths.
+//   PrunedCopies             - expand old cells at depth 1 and prune copies at depth 0.
+//   TwoPrunedCopies          - reference each expanded old cell at two additional depths.
+//   ShiftedExpansionDepth    - expand old cells at a different depth from their marked usage paths.
+//   CellDb                   - import a shared DAG from CellDB and bound the number of loads.
+//   OtherUsageTree           - import a shared DAG wrapped in a different usage tree.
+//   SharedLeaf               - count both reference slots and one non-byte-aligned leaf.
+//   RepeatedRoot             - add a cell below a proof, then twice as a compact estimator root.
+//   SameHashRoots            - add roots with tracked and plain copies of the same child in both orders.
+//   NestedMerkleUpdate       - share both children of a MerkleUpdate at depths 1 and 0.
+//   MultiLevelPrune          - prune a reused level-2 cell whose mask requires three stored hashes.
 class MerkleUpdateEstimationTest {
  public:
-  explicit MerkleUpdateEstimationTest(Ref<Cell> initial_root)
+  explicit MerkleUpdateEstimationTest(Ref<Cell> initial_root, bool compact)
       : initial_root_(std::move(initial_root))
+      , compact_(compact)
       , usage_tree_(std::make_shared<CellUsageTree>(initial_root_))
-      , state_(UsageCell::create(initial_root_, usage_tree_->root_ptr())) {
+      , state_(UsageCell::create(initial_root_, usage_tree_->root_ptr()))
+      , right_stat_(usage_tree_.get()) {
   }
 
   Ref<Cell> state() const {
     return state_;
   }
 
+  td::uint64 compact_right_size() const {
+    return right_stat_.estimate_size();
+  }
+
   void update_state(Ref<Cell> state) {
     state_ = std::move(state);
-    stat_.add_proof(state_, usage_tree_.get(), &left_stat_);
+    if (compact_) {
+      right_stat_.add_root(state_).ensure();
+    } else {
+      stat_.add_proof(state_, usage_tree_.get(), &left_stat_);
+    }
   }
 
   void check(td::Slice name) {
@@ -868,272 +901,450 @@ class MerkleUpdateEstimationTest {
     // Cell-size terms from BlockLimitStatus::estimate_block_size, without its
     // whole-block and per-transaction allowances. In particular, this does not
     // add a separate allowance for the MerkleUpdate wrapper or BOC header.
-    auto right_size = (stat.bits >> 3) + stat.cells * 12 + stat.internal_refs * 3 + stat.external_refs * 40;
-    auto left_size = left_stat_.estimate_proof_size();
+    auto right_size = (stat.bits >> 3) + stat.cells * 12 + stat.internal_refs * 3 + stat.external_refs * 40 +
+                      (compact_ ? right_stat_.estimate_size() : 0);
+    auto left_size = compact_ ? 0 : left_stat_.estimate_proof_size();
     // Generate only after the last transaction: generation changes usage-tree marks.
-    auto update = MerkleUpdate::generate(initial_root_, state_, usage_tree_.get()).move_as_ok();
-    check_merkle_update(initial_root_, state_, update);
+    Ref<Cell> update;
+    if (compact_) {
+      update = CompactMerkleUpdate::generate(initial_root_, state_, usage_tree_.get()).ensure().move_as_ok();
+    } else {
+      update = MerkleUpdate::generate(initial_root_, state_, usage_tree_.get()).ensure().move_as_ok();
+    }
+    check_merkle_update(initial_root_, state_, update, compact_);
     CellSlice update_cs{NoVm{}, update};
+    if (compact_) {
+      // The estimator covers the cells below the right MerkleProof, with three bytes per ref.
+      CellSlice right_proof{NoVm{}, update_cs.prefetch_ref(1)};
+      std::set<Cell::Hash> seen;
+      ASSERT_TRUE(compact_right_size() >= measure_subtree(right_proof.prefetch_ref(), seen));
+    }
     auto serialized = std_boc_serialize(update, 0).move_as_ok();
     auto serialized_left = std_boc_serialize(update_cs.prefetch_ref(0), 0).move_as_ok();
     auto serialized_right = std_boc_serialize(update_cs.prefetch_ref(1), 0).move_as_ok();
-    LOG(INFO) << name << ": serialized_size=" << serialized.size() << " (left=" << serialized_left.size()
-              << ", right=" << serialized_right.size() << "), estimated_size=" << left_size + right_size
-              << " (left=" << left_size << ", right=" << right_size << ")";
+    LOG(INFO) << name << (compact_ ? " compact" : " old") << ": serialized=" << serialized.size()
+              << " (left=" << serialized_left.size() << ", right=" << serialized_right.size()
+              << "), estimated=" << left_size + right_size << " (left=" << left_size << ", right=" << right_size
+              << "), est/size=" << 100.0 * (double)(left_size + right_size) / (double)serialized.size() << "%";
   }
 
  private:
+  static td::uint64 measure_subtree(Ref<Cell> cell, std::set<Cell::Hash> &seen) {
+    if (!seen.insert(cell->get_hash()).second) {
+      return 0;
+    }
+    CellSlice cs{NoVm{}, cell};
+    td::uint64 bytes = 2 + (cs.size() + 7) / 8 + 3 * cs.size_refs();
+    for (unsigned i = 0; i < cs.size_refs(); ++i) {
+      bytes += measure_subtree(cs.prefetch_ref(i), seen);
+    }
+    return bytes;
+  }
+
   Ref<Cell> initial_root_;
+  bool compact_;
   std::shared_ptr<CellUsageTree> usage_tree_;
   Ref<Cell> state_;
   NewCellStorageStat stat_;
   MerkleUpdateLeftStat left_stat_;
+  CompactMerkleUpdateRightStat right_stat_;
 };
 
 }  // namespace
 
 TEST(Cell, MerkleUpdateEstimationRebuiltCell) {
-  auto x = make_cell({make_cell({})});  // X is non-leaf.
-  MerkleUpdateEstimationTest test(make_chain(x, long_chain_length));
-  auto a = test.state();
+  for (bool compact : {false, true}) {
+    auto x = make_cell({make_cell({})});  // X is non-leaf.
+    MerkleUpdateEstimationTest test(make_chain(x, long_chain_length), compact);
+    auto a = test.state();
 
-  // Transaction 1: rebuild X without accessing A's usage path; store {A, {X}}.
-  CellBuilder cb;
-  cb.append_cellslice(CellSlice(NoVm(), x));
-  auto rebuilt_x = cb.finalize();
-  ASSERT_EQ(rebuilt_x->get_hash(), x->get_hash());
-  ASSERT_TRUE(rebuilt_x.get() != x.get());
-  ASSERT_TRUE(rebuilt_x->get_tree_node().empty());
-  test.update_state(make_cell({a, make_cell({rebuilt_x})}));
-  auto first_state = test.state();
+    // Transaction 1: rebuild X without accessing A's usage path; store {A, {X}}.
+    CellBuilder cb;
+    cb.append_cellslice(CellSlice(NoVm(), x));
+    auto rebuilt_x = cb.finalize();
+    ASSERT_EQ(rebuilt_x->get_hash(), x->get_hash());
+    ASSERT_TRUE(rebuilt_x.get() != x.get());
+    ASSERT_TRUE(rebuilt_x->get_tree_node().empty());
+    test.update_state(make_cell({a, make_cell({rebuilt_x})}));
+    auto first_state = test.state();
 
-  // Transaction 2: obtain X' through A and store {A, {X'}}. The state hash is
-  // unchanged, but estimation must discover the newly used path through A.
-  a = CellSlice(NoVm(), first_state).prefetch_ref(0);
-  auto original_x = follow_chain(a, long_chain_length);
-  ASSERT_EQ(original_x->get_hash(), rebuilt_x->get_hash());
-  ASSERT_TRUE(!original_x->get_tree_node().empty());
-  test.update_state(make_cell({a, make_cell({original_x})}));
-  ASSERT_EQ(test.state()->get_hash(), first_state->get_hash());
-  test.check("MerkleUpdateEstimationRebuiltCell");
+    // Transaction 2: obtain X' through A and store {A, {X'}}. The state hash is
+    // unchanged, but estimation must discover the newly used path through A.
+    a = CellSlice(NoVm(), first_state).prefetch_ref(0);
+    auto original_x = follow_chain(a, long_chain_length);
+    ASSERT_EQ(original_x->get_hash(), rebuilt_x->get_hash());
+    ASSERT_TRUE(!original_x->get_tree_node().empty());
+    test.update_state(make_cell({a, make_cell({original_x})}));
+    ASSERT_EQ(test.state()->get_hash(), first_state->get_hash());
+    test.check("MerkleUpdateEstimationRebuiltCell");
+  }
 }
 
 TEST(Cell, MerkleUpdateEstimationDifferentUsagePaths) {
-  constexpr unsigned short_chain_length = 3;
-  auto x = make_cell({make_cell({})});
-  // Different bits ensure that A is not a hash-equal suffix of B.
-  auto a = make_chain(x, short_chain_length, false);
-  auto b = make_chain(x, long_chain_length, true);
-  MerkleUpdateEstimationTest test(make_cell({a, b}));
-  CellSlice initial(NoVm(), test.state());
-  a = initial.prefetch_ref(0);
-  b = initial.prefetch_ref(1);
+  for (bool compact : {false, true}) {
+    constexpr unsigned short_chain_length = 3;
+    auto x = make_cell({make_cell({})});
+    // Different bits ensure that A is not a hash-equal suffix of B.
+    auto a = make_chain(x, short_chain_length, false);
+    auto b = make_chain(x, long_chain_length, true);
+    MerkleUpdateEstimationTest test(make_cell({a, b}), compact);
+    CellSlice initial(NoVm(), test.state());
+    a = initial.prefetch_ref(0);
+    b = initial.prefetch_ref(1);
 
-  // Transaction 1: load X through short A and store {A, B, {X}}.
-  auto x_from_a = follow_chain(a, short_chain_length);
-  test.update_state(make_cell({a, b, make_cell({x_from_a})}));
-  auto first_state = test.state();
+    // Transaction 1: load X through short A and store {A, B, {X}}.
+    auto x_from_a = follow_chain(a, short_chain_length);
+    test.update_state(make_cell({a, b, make_cell({x_from_a})}));
+    auto first_state = test.state();
 
-  // Transaction 2: load the same X through long B and store {A, B, {X'}}.
-  CellSlice current(NoVm(), first_state);
-  a = current.prefetch_ref(0);
-  b = current.prefetch_ref(1);
-  auto x_from_b = follow_chain(b, long_chain_length);
-  ASSERT_EQ(x_from_a->get_hash(), x_from_b->get_hash());
-  ASSERT_TRUE(x_from_a->get_tree_node().node_id() != x_from_b->get_tree_node().node_id());
-  test.update_state(make_cell({a, b, make_cell({x_from_b})}));
-  ASSERT_EQ(test.state()->get_hash(), first_state->get_hash());
-  test.check("MerkleUpdateEstimationDifferentUsagePaths");
+    // Transaction 2: load the same X through long B and store {A, B, {X'}}.
+    CellSlice current(NoVm(), first_state);
+    a = current.prefetch_ref(0);
+    b = current.prefetch_ref(1);
+    auto x_from_b = follow_chain(b, long_chain_length);
+    ASSERT_EQ(x_from_a->get_hash(), x_from_b->get_hash());
+    ASSERT_TRUE(x_from_a->get_tree_node().node_id() != x_from_b->get_tree_node().node_id());
+    test.update_state(make_cell({a, b, make_cell({x_from_b})}));
+    ASSERT_EQ(test.state()->get_hash(), first_state->get_hash());
+    test.check("MerkleUpdateEstimationDifferentUsagePaths");
+  }
 }
 
 TEST(Cell, MerkleUpdateEstimationOldMerkleDepths) {
-  auto x = make_cell({make_cell({})});
-  auto a = make_chain(x, long_chain_length);
-  auto proof_a = CellBuilder::create_merkle_proof(a);
-  auto proof_proof_a = CellBuilder::create_merkle_proof(proof_a);
-  MerkleUpdateEstimationTest test(make_cell({proof_proof_a, proof_a, a}));
-  CellSlice initial(NoVm(), test.state());
-  Ref<Cell> first = initial.prefetch_ref(0);
-  Ref<Cell> second = initial.prefetch_ref(1);
-  a = initial.prefetch_ref(2);
+  for (bool compact : {false, true}) {
+    auto x = make_cell({make_cell({})});
+    auto a = make_chain(x, long_chain_length);
+    auto proof_a = CellBuilder::create_merkle_proof(a);
+    auto proof_proof_a = CellBuilder::create_merkle_proof(proof_a);
+    MerkleUpdateEstimationTest test(make_cell({proof_proof_a, proof_a, a}), compact);
+    CellSlice initial(NoVm(), test.state());
+    Ref<Cell> first = initial.prefetch_ref(0);
+    Ref<Cell> second = initial.prefetch_ref(1);
+    a = initial.prefetch_ref(2);
 
-  // Follow the two raw MerkleProof references, then A; do not virtualize them.
-  auto original_x = follow_chain(first, long_chain_length + 2);
-  ASSERT_EQ(original_x->get_hash(), x->get_hash());
-  test.update_state(make_cell({first, second, a, make_cell({original_x})}));
-  test.check("MerkleUpdateEstimationOldMerkleDepths");
+    // Follow the two raw MerkleProof references, then A; do not virtualize them.
+    auto original_x = follow_chain(first, long_chain_length + 2);
+    ASSERT_EQ(original_x->get_hash(), x->get_hash());
+    test.update_state(make_cell({first, second, a, make_cell({original_x})}));
+    test.check("MerkleUpdateEstimationOldMerkleDepths");
+  }
 }
 
 TEST(Cell, MerkleUpdateEstimationNewMerkleDepths) {
-  auto x = make_cell({make_cell({})});
-  MerkleUpdateEstimationTest test(x);
+  for (bool compact : {false, true}) {
+    auto x = make_cell({make_cell({})});
+    MerkleUpdateEstimationTest test(x, compact);
 
-  // Build new A ending in the old UsageCell X and reference A at depths 2, 1, 0.
-  auto a = make_chain(test.state(), long_chain_length);
-  auto proof_a = CellBuilder::create_merkle_proof(a);
-  auto proof_proof_a = CellBuilder::create_merkle_proof(proof_a);
-  test.update_state(make_cell({proof_proof_a, proof_a, a}));
-  test.check("MerkleUpdateEstimationNewMerkleDepths");
+    // Build new A ending in the old UsageCell X and reference A at depths 2, 1, 0.
+    auto a = make_chain(test.state(), long_chain_length);
+    auto proof_a = CellBuilder::create_merkle_proof(a);
+    auto proof_proof_a = CellBuilder::create_merkle_proof(proof_a);
+    test.update_state(make_cell({proof_proof_a, proof_a, a}));
+    test.check("MerkleUpdateEstimationNewMerkleDepths");
+  }
 }
 
 TEST(Cell, MerkleUpdateEstimationNewMerkleDepthsNoPrunned) {
-  MerkleUpdateEstimationTest test(make_cell({}));
-  // Build new A ending in the newly created cell and reference A at depths 2, 1, 0.
-  auto a = make_chain(make_cell({}), long_chain_length);
-  auto proof_a = CellBuilder::create_merkle_proof(a);
-  auto proof_proof_a = CellBuilder::create_merkle_proof(proof_a);
-  test.update_state(make_cell({proof_proof_a, proof_a, a}));
-  test.check("MerkleUpdateEstimationNewMerkleDepthsNoPrunned");
+  for (bool compact : {false, true}) {
+    MerkleUpdateEstimationTest test(make_cell({}), compact);
+    // Build new A ending in the newly created cell and reference A at depths 2, 1, 0.
+    auto a = make_chain(make_cell({}), long_chain_length);
+    auto proof_a = CellBuilder::create_merkle_proof(a);
+    auto proof_proof_a = CellBuilder::create_merkle_proof(proof_a);
+    test.update_state(make_cell({proof_proof_a, proof_a, a}));
+    test.check("MerkleUpdateEstimationNewMerkleDepthsNoPrunned");
+  }
 }
 
 TEST(Cell, MerkleUpdateEstimationPrunedCopies) {
-  auto x = make_cell({make_cell({})});  // X is non-leaf.
-  std::vector<Ref<Cell>> a(long_chain_length);
-  auto tail = x;
-  for (unsigned i = long_chain_length; i > 0; --i) {
-    tail = make_chain(tail, 1, false, 1);
-    a[i - 1] = tail;
-  }
+  for (bool compact : {false, true}) {
+    auto x = make_cell({make_cell({})});  // X is non-leaf.
+    std::vector<Ref<Cell>> a(long_chain_length);
+    auto tail = x;
+    for (unsigned i = long_chain_length; i > 0; --i) {
+      tail = make_chain(tail, 1, false, 1);
+      a[i - 1] = tail;
+    }
 
-  // A_i = {A_(i+1)},       A_(n+1) = X
-  // B_i = {B_(i+1), A_i},  B_(n+1) = MerkleProof(A_1)
-  Ref<Cell> root = CellBuilder::create_merkle_proof(a[0]);
-  for (unsigned i = long_chain_length; i > 0; --i) {
-    CellBuilder cb;
-    cb.store_bits_same(1, true);
-    cb.store_ref(root);
-    cb.store_ref(a[i - 1]);
-    root = cb.finalize();
-  }
-  MerkleUpdateEstimationTest test(root);
+    // A_i = {A_(i+1)},       A_(n+1) = X
+    // B_i = {B_(i+1), A_i},  B_(n+1) = MerkleProof(A_1)
+    Ref<Cell> root = CellBuilder::create_merkle_proof(a[0]);
+    for (unsigned i = long_chain_length; i > 0; --i) {
+      CellBuilder cb;
+      cb.store_bits_same(1, true);
+      cb.store_ref(root);
+      cb.store_ref(a[i - 1]);
+      root = cb.finalize();
+    }
+    MerkleUpdateEstimationTest test(root, compact);
 
-  // Reuse only X, obtained through B's first references, the proof, then A.
-  // This marks every B_i and A_i even though there is just one reused cell.
-  auto cell = test.state();
-  for (unsigned i = 0; i < long_chain_length; ++i) {
-    CellSlice cs(NoVm(), cell);
-    ASSERT_EQ(cs.size_refs(), 2u);
-    cell = cs.prefetch_ref(0);
-  }
-  auto original_x = follow_chain(cell, long_chain_length + 1);
-  ASSERT_EQ(original_x->get_hash(), x->get_hash());
-  ASSERT_TRUE(!original_x->get_tree_node().empty());
-  test.update_state(original_x);
+    // Reuse only X, obtained through B's first references, the proof, then A.
+    // This marks every B_i and A_i even though there is just one reused cell.
+    auto cell = test.state();
+    for (unsigned i = 0; i < long_chain_length; ++i) {
+      CellSlice cs(NoVm(), cell);
+      ASSERT_EQ(cs.size_refs(), 2u);
+      cell = cs.prefetch_ref(0);
+    }
+    auto original_x = follow_chain(cell, long_chain_length + 1);
+    ASSERT_EQ(original_x->get_hash(), x->get_hash());
+    ASSERT_TRUE(!original_x->get_tree_node().empty());
+    test.update_state(original_x);
 
-  // Left-proof DFS first expands all A_i at Merkle depth 1, then emits a
-  // separate pruned copy of each A_i through B_i's second reference at depth 0.
-  test.check("MerkleUpdateEstimationPrunedCopies");
+    // Left-proof DFS first expands all A_i at Merkle depth 1, then emits a
+    // separate pruned copy of each A_i through B_i's second reference at depth 0.
+    test.check("MerkleUpdateEstimationPrunedCopies");
+  }
 }
 
 TEST(Cell, MerkleUpdateEstimationTwoPrunedCopies) {
-  auto make_tail = [](unsigned tag) {
-    CellBuilder cb;
-    cb.store_long(tag, 2);
-    cb.store_ref(make_cell({}));
-    return cb.finalize();
-  };
-  // Different non-leaf tails ensure that right-proof hash deduplication does
-  // not skip marking any of the three paths through the original state.
-  auto x = make_tail(0);
-  auto y = make_tail(1);
-  auto z = make_tail(2);
-  std::vector<Ref<Cell>> a(long_chain_length);
-  Ref<Cell> tail = x;
-  for (unsigned i = long_chain_length; i > 0; --i) {
-    tail = make_chain(tail, 1, false, 1);
-    a[i - 1] = tail;
-  }
-  auto make_ref_chain = [&](Ref<Cell> end, bool bit) {
-    for (unsigned i = long_chain_length; i > 0; --i) {
+  for (bool compact : {false, true}) {
+    auto make_tail = [](unsigned tag) {
       CellBuilder cb;
-      cb.store_bits_same(1, bit);
-      cb.store_ref(end);
-      cb.store_ref(a[i - 1]);
-      end = cb.finalize();
+      cb.store_long(tag, 2);
+      cb.store_ref(make_cell({}));
+      return cb.finalize();
+    };
+    // Different non-leaf tails ensure that right-proof hash deduplication does
+    // not skip marking any of the three paths through the original state.
+    auto x = make_tail(0);
+    auto y = make_tail(1);
+    auto z = make_tail(2);
+    std::vector<Ref<Cell>> a(long_chain_length);
+    Ref<Cell> tail = x;
+    for (unsigned i = long_chain_length; i > 0; --i) {
+      tail = make_chain(tail, 1, false, 1);
+      a[i - 1] = tail;
     }
-    return end;
-  };
-  auto b = make_ref_chain(y, true);
-  auto c = make_ref_chain(z, false);
+    auto make_ref_chain = [&](Ref<Cell> end, bool bit) {
+      for (unsigned i = long_chain_length; i > 0; --i) {
+        CellBuilder cb;
+        cb.store_bits_same(1, bit);
+        cb.store_ref(end);
+        cb.store_ref(a[i - 1]);
+        end = cb.finalize();
+      }
+      return end;
+    };
+    auto b = make_ref_chain(y, true);
+    auto c = make_ref_chain(z, false);
 
-  // A_i = {A_(i+1)}, with tail X.
-  // B_i = {B_(i+1), A_i}, with tail Y; C_i = {C_(i+1), A_i}, with tail Z.
-  // Root = {A_1, MerkleProof(B_1), MerkleProof(MerkleProof(C_1))}.
-  auto proof_b = CellBuilder::create_merkle_proof(b);
-  auto proof_c = CellBuilder::create_merkle_proof(c);
-  auto proof_proof_c = CellBuilder::create_merkle_proof(proof_c);
-  MerkleUpdateEstimationTest test(make_cell({a[0], proof_b, proof_proof_c}));
-  CellSlice initial(NoVm(), test.state());
-  auto original_x = follow_chain(initial.prefetch_ref(0), long_chain_length);
-  auto original_y = follow_chain(initial.prefetch_ref(1), 1);
-  auto original_z = follow_chain(initial.prefetch_ref(2), 2);
-  for (unsigned i = 0; i < long_chain_length; ++i) {
-    CellSlice b_cs(NoVm(), original_y);
-    CellSlice c_cs(NoVm(), original_z);
-    ASSERT_EQ(b_cs.size_refs(), 2u);
-    ASSERT_EQ(c_cs.size_refs(), 2u);
-    original_y = b_cs.prefetch_ref(0);
-    original_z = c_cs.prefetch_ref(0);
+    // A_i = {A_(i+1)}, with tail X.
+    // B_i = {B_(i+1), A_i}, with tail Y; C_i = {C_(i+1), A_i}, with tail Z.
+    // Root = {A_1, MerkleProof(B_1), MerkleProof(MerkleProof(C_1))}.
+    auto proof_b = CellBuilder::create_merkle_proof(b);
+    auto proof_c = CellBuilder::create_merkle_proof(c);
+    auto proof_proof_c = CellBuilder::create_merkle_proof(proof_c);
+    MerkleUpdateEstimationTest test(make_cell({a[0], proof_b, proof_proof_c}), compact);
+    CellSlice initial(NoVm(), test.state());
+    auto original_x = follow_chain(initial.prefetch_ref(0), long_chain_length);
+    auto original_y = follow_chain(initial.prefetch_ref(1), 1);
+    auto original_z = follow_chain(initial.prefetch_ref(2), 2);
+    for (unsigned i = 0; i < long_chain_length; ++i) {
+      CellSlice b_cs(NoVm(), original_y);
+      CellSlice c_cs(NoVm(), original_z);
+      ASSERT_EQ(b_cs.size_refs(), 2u);
+      ASSERT_EQ(c_cs.size_refs(), 2u);
+      original_y = b_cs.prefetch_ref(0);
+      original_z = c_cs.prefetch_ref(0);
+    }
+    ASSERT_EQ(original_x->get_hash(), x->get_hash());
+    ASSERT_EQ(original_y->get_hash(), y->get_hash());
+    ASSERT_EQ(original_z->get_hash(), z->get_hash());
+    test.update_state(make_cell({original_x, original_y, original_z}));
+    test.check("MerkleUpdateEstimationTwoPrunedCopies");
   }
-  ASSERT_EQ(original_x->get_hash(), x->get_hash());
-  ASSERT_EQ(original_y->get_hash(), y->get_hash());
-  ASSERT_EQ(original_z->get_hash(), z->get_hash());
-  test.update_state(make_cell({original_x, original_y, original_z}));
-  test.check("MerkleUpdateEstimationTwoPrunedCopies");
 }
 
 TEST(Cell, MerkleUpdateEstimationShiftedExpansionDepth) {
-  // Distinct non-leaf tails make all reused hashes different, so right-proof
-  // deduplication does not skip marking any of the three usage paths below.
-  auto x = make_cell({make_cell({})});
-  CellBuilder y_cb;
-  y_cb.store_long(1, 2);
-  y_cb.store_ref(make_cell({}));
-  auto y = y_cb.finalize();
+  for (bool compact : {false, true}) {
+    // Distinct non-leaf tails make all reused hashes different, so right-proof
+    // deduplication does not skip marking any of the three usage paths below.
+    auto x = make_cell({make_cell({})});
+    CellBuilder y_cb;
+    y_cb.store_long(1, 2);
+    y_cb.store_ref(make_cell({}));
+    auto y = y_cb.finalize();
 
-  // A_i = {A_(i+1)}, ending in X; B_i = {B_(i+1), A_i}, ending in Y.
-  // Use one-bit intermediate cells so the per-cell estimation allowance
-  // does not hide the cost of missing pruned copies.
-  std::vector<Ref<Cell>> a(long_chain_length);
-  Ref<Cell> tail = x;
-  for (unsigned i = long_chain_length; i > 0; --i) {
-    tail = make_chain(tail, 1, false, 1);
-    a[i - 1] = tail;
-  }
-  Ref<Cell> b = y;
-  for (unsigned i = long_chain_length; i > 0; --i) {
-    CellBuilder cb;
-    cb.store_bits_same(1, true);
-    cb.store_ref(b);
-    cb.store_ref(a[i - 1]);
-    b = cb.finalize();
-  }
+    // A_i = {A_(i+1)}, ending in X; B_i = {B_(i+1), A_i}, ending in Y.
+    // Use one-bit intermediate cells so the per-cell estimation allowance
+    // does not hide the cost of missing pruned copies.
+    std::vector<Ref<Cell>> a(long_chain_length);
+    Ref<Cell> tail = x;
+    for (unsigned i = long_chain_length; i > 0; --i) {
+      tail = make_chain(tail, 1, false, 1);
+      a[i - 1] = tail;
+    }
+    Ref<Cell> b = y;
+    for (unsigned i = long_chain_length; i > 0; --i) {
+      CellBuilder cb;
+      cb.store_bits_same(1, true);
+      cb.store_ref(b);
+      cb.store_ref(a[i - 1]);
+      b = cb.finalize();
+    }
 
-  // Initial root = {MerkleProof(A_1), B_1}.
-  MerkleUpdateEstimationTest test(make_cell({CellBuilder::create_merkle_proof(a[0]), b}));
-  CellSlice initial(NoVm(), test.state());
-  // Fetch A_1 without opening it through this path: only the MerkleProof
-  // becomes an ancestor marked for inclusion in the left subtree.
-  auto original_a = follow_chain(initial.prefetch_ref(0), 1);
-  auto original_b = initial.prefetch_ref(1);
-  // Reach X through B_1's second reference, marking A's nodes at depth 0.
-  auto original_x = follow_chain(CellSlice(NoVm(), original_b).prefetch_ref(1), long_chain_length);
-  auto original_y = original_b;
-  for (unsigned i = 0; i < long_chain_length; ++i) {
-    CellSlice cs(NoVm(), original_y);
-    ASSERT_EQ(cs.size_refs(), 2u);
-    original_y = cs.prefetch_ref(0);
-  }
-  ASSERT_EQ(original_a->get_hash(), a[0]->get_hash());
-  ASSERT_EQ(original_x->get_hash(), x->get_hash());
-  ASSERT_EQ(original_y->get_hash(), y->get_hash());
-  test.update_state(make_cell({original_a, original_x, original_y}));
+    // Initial root = {MerkleProof(A_1), B_1}.
+    MerkleUpdateEstimationTest test(make_cell({CellBuilder::create_merkle_proof(a[0]), b}), compact);
+    CellSlice initial(NoVm(), test.state());
+    // Fetch A_1 without opening it through this path: only the MerkleProof
+    // becomes an ancestor marked for inclusion in the left subtree.
+    auto original_a = follow_chain(initial.prefetch_ref(0), 1);
+    auto original_b = initial.prefetch_ref(1);
+    // Reach X through B_1's second reference, marking A's nodes at depth 0.
+    auto original_x = follow_chain(CellSlice(NoVm(), original_b).prefetch_ref(1), long_chain_length);
+    auto original_y = original_b;
+    for (unsigned i = 0; i < long_chain_length; ++i) {
+      CellSlice cs(NoVm(), original_y);
+      ASSERT_EQ(cs.size_refs(), 2u);
+      original_y = cs.prefetch_ref(0);
+    }
+    ASSERT_EQ(original_a->get_hash(), a[0]->get_hash());
+    ASSERT_EQ(original_x->get_hash(), x->get_hash());
+    ASSERT_EQ(original_y->get_hash(), y->get_hash());
+    test.update_state(make_cell({original_a, original_x, original_y}));
 
-  // Left-proof DFS expands every A_i through the MerkleProof at depth 1,
-  // because inclusion is determined by hash, despite their marked usage
-  // paths having depth 0. Each B_i then references a depth-0 pruned copy.
-  // Recording only usage depths misses the extra copies of A_2 ... A_400.
-  test.check("MerkleUpdateEstimationShiftedExpansionDepth");
+    // Left-proof DFS expands every A_i through the MerkleProof at depth 1,
+    // because inclusion is determined by hash, despite their marked usage
+    // paths having depth 0. Each B_i then references a depth-0 pruned copy.
+    // Recording only usage depths misses the extra copies of A_2 ... A_400.
+    test.check("MerkleUpdateEstimationShiftedExpansionDepth");
+  }
+}
+
+TEST(Cell, MerkleUpdateEstimationCellDb) {
+  for (bool compact : {false, true}) {
+    auto x = make_cell({make_cell({make_cell({})})});
+    MerkleUpdateEstimationTest test(make_chain(make_cell({}), 5), compact);
+
+    Ref<Cell> other_cell = make_cell({});
+    int chain_length = 100;
+    for (int i = 0; i < chain_length; ++i) {
+      other_cell = CellBuilder{}.store_ref(other_cell).store_ref(other_cell).store_zeroes(1000).finalize();
+    }
+
+    auto kv = std::make_shared<td::MemoryKeyValue>();
+    auto db = DynamicBagOfCellsDb::create({});
+    db->set_loader(std::make_unique<CellLoader>(kv)).ensure();
+    db->inc(other_cell);
+    db->prepare_commit().ensure();
+    CellStorer stor{*kv};
+    db->commit(stor).ensure();
+
+    int loaded_cells = 0;
+    auto load_callback = [&](const CellLoader::LoadResult &) {
+      ++loaded_cells;
+      CHECK(loaded_cells < chain_length + 5);
+    };
+    db->set_loader(std::make_unique<CellLoader>(kv, std::move(load_callback))).ensure();
+    auto hash = other_cell->get_hash();
+    other_cell = db->load_cell(hash.as_slice()).ensure().move_as_ok();
+
+    CellSlice cs_data = load_cell_slice(test.state());
+    CellSlice cs_other = load_cell_slice(other_cell);
+    auto new_cell = make_cell({cs_data.prefetch_ref(), cs_other.prefetch_ref()});
+    test.update_state(new_cell);
+
+    test.check("MerkleUpdateEstimationCellDb");
+  }
+}
+
+TEST(Cell, MerkleUpdateEstimationOtherUsageTree) {
+  for (bool compact : {false, true}) {
+    auto x = make_cell({make_cell({make_cell({})})});
+    MerkleUpdateEstimationTest test(make_chain(make_cell({}), 5), compact);
+
+    Ref<Cell> other_cell = make_cell({});
+    int chain_length = 100;
+    for (int i = 0; i < chain_length; ++i) {
+      other_cell = CellBuilder{}.store_ref(other_cell).store_ref(other_cell).store_zeroes(1000).finalize();
+    }
+    auto other_usage_tree = std::make_shared<CellUsageTree>(other_cell);
+    other_cell = UsageCell::create(other_cell, other_usage_tree->root_ptr());
+
+    CellSlice cs_data = load_cell_slice(test.state());
+    CellSlice cs_other = load_cell_slice(other_cell);
+    auto new_cell = make_cell({cs_data.prefetch_ref(), cs_other.prefetch_ref()});
+    test.update_state(new_cell);
+
+    test.check("MerkleUpdateEstimationOtherUsageTree");
+  }
+}
+
+TEST(Cell, MerkleUpdateEstimationSharedLeaf) {
+  for (bool compact : {false, true}) {
+    MerkleUpdateEstimationTest test(make_cell({}), compact);
+    auto leaf = CellBuilder{}.store_long(1, 1).finalize();
+    test.update_state(make_cell({leaf, leaf}));
+    if (compact) {
+      // The parent takes 2 + 2 * 3 bytes; the shared one-bit leaf takes 2 + 1.
+      ASSERT_EQ(test.compact_right_size(), 11u);
+    }
+    test.check("MerkleUpdateEstimationSharedLeaf");
+  }
+}
+
+TEST(Cell, MerkleUpdateEstimationRepeatedRoot) {
+  MerkleUpdateEstimationTest test(make_cell({make_cell({})}), true);
+  auto x = test.state();
+  test.update_state(CellBuilder::create_merkle_proof(x));
+  auto below_proof = test.compact_right_size();
+  test.update_state(x);
+  auto first_root = test.compact_right_size();
+  ASSERT_TRUE(first_root > below_proof);
+  test.update_state(x);
+  ASSERT_EQ(test.compact_right_size(), first_root);
+  test.check("MerkleUpdateEstimationRepeatedRoot");
+}
+
+TEST(Cell, MerkleUpdateEstimationSameHashRoots) {
+  auto run = [](bool tracked_first) {
+    auto branch = make_cell({CellBuilder{}.store_zeroes(768).finalize()});
+    MerkleUpdateEstimationTest test(branch, true);
+    auto tracked = make_cell({test.state()});
+    auto plain = make_cell({branch});
+    ASSERT_EQ(tracked->get_hash(), plain->get_hash());
+
+    test.update_state(tracked_first ? tracked : plain);
+    auto first_size = test.compact_right_size();
+    test.update_state(tracked_first ? plain : tracked);
+    if (tracked_first) {
+      // The second root reveals the large leaf below the tracked child.
+      ASSERT_TRUE(test.compact_right_size() > first_size);
+    }
+    test.check("MerkleUpdateEstimationSameHashRoots");
+    return test.compact_right_size();
+  };
+  auto tracked_first_size = run(true);
+  ASSERT_EQ(tracked_first_size, run(false));
+}
+
+TEST(Cell, MerkleUpdateEstimationNestedMerkleUpdate) {
+  for (bool compact : {false, true}) {
+    MerkleUpdateEstimationTest test(make_cell({make_cell({})}), compact);
+    auto left = make_chain(test.state(), 1, false, 1);
+    auto right = make_chain(test.state(), 1, true, 1);
+    auto update = CellBuilder::create_merkle_update(left, right);
+    test.update_state(make_cell({update, left, right}));
+    test.check("MerkleUpdateEstimationNestedMerkleUpdate");
+  }
+}
+
+TEST(Cell, MerkleUpdateEstimationMultiLevelPrune) {
+  for (bool compact : {false, true}) {
+    auto level_one = CellBuilder::create_pruned_branch(make_cell({make_cell({})}), 1);
+    auto level_two = CellBuilder::create_pruned_branch(make_cell({level_one}), 2);
+    auto branch = make_cell({level_two});
+    auto proof = CellBuilder::create_merkle_proof(branch);
+    MerkleUpdateEstimationTest test(CellBuilder::create_merkle_proof(proof), compact);
+    auto reused = follow_chain(test.state(), 2);
+    ASSERT_EQ(reused->get_level_mask().get_hashes_count(), 3u);
+
+    // Reuse the non-leaf under two proofs so that its prune can retain levels 0, 1 and 2.
+    auto new_proof = CellBuilder::create_merkle_proof(make_cell({reused, reused}));
+    test.update_state(CellBuilder::create_merkle_proof(new_proof));
+    test.check("MerkleUpdateEstimationMultiLevelPrune");
+  }
 }
 
 TEST(Cell, MerkleUpdateCombine) {

@@ -173,6 +173,7 @@ class Collator final : public td::actor::Actor {
   bool short_dequeue_records_{false};
   bool allow_same_timestamp_{false};
   bool store_dispatch_queue_balance_{false};
+  bool compact_merkle_update_{false};
   td::uint64 overload_history_{0}, underload_history_{0};
   td::uint64 block_size_estimate_{};
   Ref<block::WorkchainInfo> wc_info_;

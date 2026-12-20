@@ -288,12 +288,14 @@ struct BlockLimitStatus {
   td::uint64 gas_used{};
   vm::NewCellStorageStat st_stat;
   vm::MerkleUpdateLeftStat merkle_update_left_stat;
+  vm::CompactMerkleUpdateRightStat merkle_update_right_stat;
+  bool compact_merkle_update = false;
   unsigned accounts{}, transactions{}, extra_out_msgs{};
   td::uint64 pending_msg_descrs = 0;
   td::uint64 collated_data_size_estimate = 0;
   unsigned public_library_diff{};
   BlockLimitStatus(const BlockLimits& limits_, ton::LogicalTime lt = 0)
-      : limits(limits_), cur_lt(std::max(limits_.start_lt, lt)) {
+      : limits(limits_), cur_lt(std::max(limits_.start_lt, lt)), merkle_update_right_stat(limits.usage_tree) {
   }
   void reset() {
     cur_lt = limits.start_lt;
@@ -316,6 +318,9 @@ struct BlockLimitStatus {
     return true;
   }
   bool add_proof(Ref<vm::Cell> cell) {
+    if (compact_merkle_update) {
+      return merkle_update_right_stat.add_root(std::move(cell)).is_ok();
+    }
     st_stat.add_proof(std::move(cell), limits.usage_tree, &merkle_update_left_stat);
     return true;
   }

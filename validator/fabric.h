@@ -21,6 +21,7 @@
 #include "interfaces/db.h"
 #include "interfaces/validator-manager.h"
 #include "td/actor/coro_utils.h"
+#include "td/utils/CancellationToken.h"
 
 #include "candidate-roots.h"
 #include "validator.h"
@@ -78,6 +79,8 @@ struct ValidateParams {
 
   // Optional roots retained from candidate deserialization
   CandidateRootsRef candidate_roots = {};
+
+  td::CancellationToken cancellation_token = {};
 };
 
 td::actor::ActorOwn<Db> create_db_actor(td::actor::ActorId<ValidatorManager> manager, std::string db_root_,

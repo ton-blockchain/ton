@@ -106,7 +106,7 @@
 #define TRY_RESULT_PROMISE_IMPL(promise_name, r_name, name, result) \
   auto r_name = (result);                                           \
   if (r_name.is_error()) {                                          \
-    promise_name.set_error(r_name.move_as_error());                 \
+    (promise_name).set_error(r_name.move_as_error());               \
     return;                                                         \
   }                                                                 \
   name = r_name.move_as_ok();
@@ -114,7 +114,7 @@
 #define TRY_RESULT_PROMISE_PREFIX_IMPL(promise_name, r_name, name, result, prefix) \
   auto r_name = (result);                                                          \
   if (r_name.is_error()) {                                                         \
-    promise_name.set_error(r_name.move_as_error_prefix(prefix));                   \
+    (promise_name).set_error(r_name.move_as_error_prefix(prefix));                 \
     return;                                                                        \
   }                                                                                \
   name = r_name.move_as_ok();
@@ -150,6 +150,11 @@
 #define TRY_BOOL(x)                                  \
   if (!(x)) {                                        \
     return ::td::Status::Error("check failed: " #x); \
+  }
+
+#define TRY_BOOL_MSG(x, msg)         \
+  if (!(x)) {                        \
+    return ::td::Status::Error(msg); \
   }
 
 namespace td {

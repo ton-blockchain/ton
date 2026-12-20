@@ -140,6 +140,8 @@ class ValidateQuery : public td::actor::Actor {
   PublicKeyHash local_validator_id_ = PublicKeyHash::zero();
   td::actor::ActorId<ValidatorManager> manager;
   td::Timestamp timeout;
+  td::CancellationToken cancellation_token_;
+  bool cancelled_ = false;
   td::Promise<ValidateCandidateResult> main_promise;
   bool after_merge_{false};
   bool after_split_{false};
@@ -217,6 +219,7 @@ class ValidateQuery : public td::actor::Actor {
   ton::LogicalTime prev_key_block_lt_;
   std::unique_ptr<block::BlockLimits> block_limits_;
   mutable std::atomic_uint64_t total_gas_used_{0}, total_special_gas_used_{0};
+  bool compact_merkle_update_{false};
 
   LogicalTime start_lt_, end_lt_;
   UnixTime prev_now_{~0u}, now_{~0u};
@@ -444,7 +447,6 @@ class ValidateQuery : public td::actor::Actor {
    private:
     void start_up() override;
 
-    void abort_query(td::Status error);
     bool reject_query(std::string error, td::BufferSlice reason = {});
     bool reject_query(std::string err_msg, td::Status error, td::BufferSlice reason = {});
     bool fatal_error(td::Status error);
@@ -495,12 +497,17 @@ class ValidateQuery : public td::actor::Actor {
 
   Ref<vm::Cell> get_virt_state_root(const BlockIdExt& block_id);
 
-  bool check_timeout() {
+  td::Status check_limits() const {
+    TRY_STATUS(cancellation_token_.check());
     if (timeout && timeout.is_in_past()) {
-      abort_query(td::Status::Error(ErrorCode::timeout, "timeout"));
-      return false;
+      return td::Status::Error(ErrorCode::timeout, "timeout");
     }
-    return true;
+    return td::Status::OK();
+  }
+
+  bool check_running() {
+    auto status = check_limits();
+    return status.is_ok() || fatal_error(std::move(status));
   }
 
   ValidationStats stats_;

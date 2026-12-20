@@ -1190,7 +1190,7 @@ void NewCellStorageStat::add_proof(Ref<Cell> cell, CellUsageTree* usage_tree,
   usage_tree_ = usage_tree;
   merkle_update_left_stat_ = merkle_update_left_stat;
   unsigned level = cell->get_level();
-  dfs(std::move(cell), level, false, true, true);
+  dfs(std::move(cell), level, false, true, merkle_update_left_stat_ != nullptr);
 }
 void NewCellStorageStat::add_cell_and_proof(Ref<Cell> cell, CellUsageTree* usage_tree) {
   if (cell.is_null()) {
@@ -1392,6 +1392,68 @@ void MerkleUpdateLeftStat::add_loaded_cell(const Ref<Cell>& cell, unsigned merkl
 
 td::uint64 MerkleUpdateLeftStat::estimate_proof_size() const {
   return proof_size_;
+}
+
+td::Status CompactMerkleUpdateRightStat::add_root(Ref<Cell> root) {
+  if (root.is_null()) {
+    return td::Status::OK();
+  }
+  TRY_BOOL_MSG(usage_tree_ != nullptr, "usage tree is null");
+  Entry& entry = entries_[root->get_hash()];
+  bool new_ref = !entry.is_root;
+  entry.is_root = true;
+  return dfs(std::move(root), 0, new_ref);
+}
+
+td::uint64 CompactMerkleUpdateRightStat::estimate_size() const {
+  return total_size_;
+}
+
+td::uint32 CompactMerkleUpdateRightStat::Entry::estimate_size() const {
+  // Each other depth can add one prune. A tracked, initially unloaded
+  // leaf can also be returned verbatim once loaded. Every form needs a ref.
+  auto depth_count = td::count_bits32(depths);
+  auto forms = std::min<td::uint32>(incoming_refs, depth_count + (tracked && depth_count > 1));
+  auto first_bytes = tracked ? std::max(body_bytes, prune_bytes) : body_bytes;
+  return first_bytes + (forms - 1) * prune_bytes;
+}
+
+td::Status CompactMerkleUpdateRightStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool new_ref) {
+  TRY_BOOL_MSG(!cell->is_virtualized(), "unexpected virtualized cell");
+  TRY_BOOL_MSG(merkle_depth < 32, "too big merkle depth");
+  td::uint32& visited = visited_[cell];
+  bool seen = (visited & (1u << merkle_depth));
+  visited |= (1u << merkle_depth);
+  Ref<DataCell> data_cell;
+  bool tracked = cell->get_tree_node().is_from_tree(usage_tree_);
+  Entry& entry = entries_[cell->get_hash()];
+  if (!tracked && (!cell->is_loaded() || !cell->get_tree_node().empty())) {
+    // Not loaded cell from DB or cell from other usage tree
+    seen |= (entry.unloaded_depths & (1u << merkle_depth));
+    entry.unloaded_depths |= (1u << merkle_depth);
+  }
+  if (!tracked && !seen) {
+    TRY_RESULT(loaded, cell->load_cell());
+    data_cell = std::move(loaded.data_cell);
+  }
+  total_size_ -= entry.estimate_size();
+  entry.prune_bytes = 4 + cell->get_level_mask().get_hashes_count() * (Cell::hash_bytes + Cell::depth_bytes);
+  bool first_body = data_cell.not_null() && entry.body_bytes == 0;
+  if (first_body) {
+    entry.body_bytes = data_cell->get_serialized_size() + data_cell->size_refs() * 3;
+  }
+  entry.depths |= (1u << merkle_depth);
+  entry.incoming_refs += new_ref;
+  entry.tracked |= tracked;
+  total_size_ += entry.estimate_size();
+  if (data_cell.not_null()) {
+    unsigned child_depth = merkle_depth + (data_cell->special_type() == Cell::SpecialType::MerkleProof ||
+                                           data_cell->special_type() == Cell::SpecialType::MerkleUpdate);
+    for (unsigned i = 0; i < data_cell->size_refs(); ++i) {
+      TRY_STATUS(dfs(data_cell->get_ref(i), child_depth, first_body));
+    }
+  }
+  return td::Status::OK();
 }
 
 }  // namespace vm

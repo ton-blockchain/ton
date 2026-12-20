@@ -33,6 +33,7 @@
 #include "ton/ton-io.hpp"
 #include "ton/ton-shard.h"
 #include "vm/boc.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/db/StaticBagOfCellsDb.h"
 #include "vm/dict.h"
 
@@ -897,6 +898,7 @@ bool Collator::unpack_last_mc_state() {
   store_dispatch_queue_balance_ = global_version_ >= 16;
   full_collated_data_ = config_->has_capability(capFullCollatedData) || params_.collator_opts->force_full_collated_data;
   LOG(DEBUG) << "full_collated_data is " << full_collated_data_;
+  compact_merkle_update_ = global_version_ >= 19;
   shard_conf_ = std::make_unique<block::ShardConfig>(*config_);
   prev_key_block_exists_ = config_->get_last_key_block(prev_key_block_, prev_key_block_lt_);
   if (prev_key_block_exists_) {
@@ -1790,6 +1792,7 @@ bool Collator::init_block_limits() {
   block_limits_->usage_tree = state_usage_tree_.get();
   block_limit_status_ = std::make_unique<block::BlockLimitStatus>(*block_limits_);
   block_limit_status_->collated_data_size_estimate = collated_data_stat.estimate_proof_size();
+  block_limit_status_->compact_merkle_update = compact_merkle_update_;
   return true;
 }
 
@@ -2694,7 +2697,7 @@ bool Collator::out_msg_queue_cleanup() {
                                 << enq_msg_descr.hash_.to_hex() << ") by inserting a msg_export_deq record");
           return false;
         }
-        register_out_msg_queue_op();
+        FAIL_UNLESS(register_out_msg_queue_op());
         if (!block_limit_status_->fits(block::ParamLimits::cl_normal)) {
           block_full_ = true;
           block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
@@ -2765,7 +2768,7 @@ bool Collator::out_msg_queue_cleanup() {
                                          << "," << enq_msg_descr.hash_.to_hex()
                                          << ") by inserting a msg_export_deq record");
           }
-          register_out_msg_queue_op();
+          FAIL_UNLESS(register_out_msg_queue_op());
           if (!block_limit_status_->fits(block::ParamLimits::cl_normal)) {
             block_full_ = true;
             block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
@@ -4635,7 +4638,7 @@ bool Collator::process_dispatch_queue() {
     if (iter == 0) {
       have_unprocessed_account_dispatch_queue_ = false;
     }
-    register_dispatch_queue_op(true);
+    FAIL_UNLESS(register_dispatch_queue_op(true));
   }
   return true;
 }
@@ -4660,7 +4663,7 @@ bool Collator::process_deferred_message(Ref<vm::CellSlice> enq_msg, StdSmcAddres
     return fatal_error(PSTRING() << "failed to delete message from DispatchQueue: address=" << src_addr.to_hex()
                                  << ", lt=" << lt);
   }
-  register_dispatch_queue_op();
+  FAIL_UNLESS(register_dispatch_queue_op());
   ++sender_generated_messages_count_[src_addr];
 
   LogicalTime enqueued_lt = 0;
@@ -6020,9 +6023,14 @@ bool Collator::create_shard_state() {
     };
   }
   LOG(INFO) << "creating Merkle update for the ShardState";
-  auto r_state_update = vm::MerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
+  td::Result<Ref<vm::Cell>> r_state_update;
+  if (compact_merkle_update_) {
+    r_state_update = vm::CompactMerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
+  } else {
+    r_state_update = vm::MerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
+  }
   if (r_state_update.is_error()) {
-    return fatal_error("cannot create Merkle update for ShardState");
+    return fatal_error(r_state_update.move_as_error_prefix("cannot create Merkle update for ShardState: "));
   }
   state_update = r_state_update.move_as_ok();
   if (verbosity > 2) {
@@ -6033,7 +6041,7 @@ bool Collator::create_shard_state() {
     };
   }
   LOG(INFO) << "updating block profile statistics";
-  block_limit_status_->add_proof(state_root);
+  FAIL_UNLESS(block_limit_status_->add_proof(state_root));
   LOG(INFO) << "new ShardState and corresponding Merkle update created";
   return true;
 }
@@ -6355,7 +6363,7 @@ bool Collator::create_block() {
         && cb.store_ref_bool(block_info)       // info:^BlockInfo
         && value_flow_.store(cb2)              // value_flow:^ValueFlow
         && cb.store_ref_bool(cb2.finalize())   // ...
-        && cb.store_ref_bool(state_update)     // state_update:^(MERKLE_UPDATE ShardState)
+        && cb.store_ref_bool(state_update)     // state_update:^(MERKLE_UPDATE/CompactMerkleUpdate ShardState)
         && cb.store_ref_bool(extra)            // extra:^BlockExtra
         && cb.finalize_to(new_block))) {       // = Block
     return fatal_error("cannot create new Block");
