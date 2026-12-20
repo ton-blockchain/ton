@@ -95,8 +95,8 @@ class QuicSender : public adnl::AdnlSenderEx {
     static constexpr size_t MAX_WAITERS = 1024;
     Waiter::Queue waiting_ready;
     std::optional<td::Status> init_error{};
-    std::unordered_map<QuicStreamID, PendingQuery> responses{};
-    std::unordered_map<QuicStreamID, PendingMessage> messages{};
+    td::HashMap<QuicStreamID, PendingQuery> responses{};
+    td::HashMap<QuicStreamID, PendingMessage> messages{};
 
     ~Connection();
   };

@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.0-or-later
  */
 
-#include <unordered_map>
-
+#include "td/utils/HashMap.h"
 #include "td/utils/logging.h"
 
 #include "types.h"
@@ -149,7 +148,7 @@ MetricFamily MetricFamily::make_scalar(std::string name, std::string type, doubl
 }
 
 MetricSet MetricSet::join(MetricSet other) && {
-  std::unordered_map<std::string, MetricFamily> all_families;
+  td::HashMap<std::string, MetricFamily> all_families;
   for (auto &f : families) {
     all_families.insert({f.name, std::move(f)});
   }

@@ -122,7 +122,6 @@ class ChainState : public td::CntObject {
   std::vector<BlockIdExt> block_ids() const;
   std::vector<td::Ref<BlockData>> block_data() const;
   std::vector<td::Ref<vm::Cell>> state() const;
-  BlockIdExt min_mc_block_id() const;
 
   BlockSeqno next_seqno() const;
   bool is_before_split() const;

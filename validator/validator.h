@@ -310,10 +310,6 @@ class ValidatorManagerInterface : public td::actor::Actor {
     virtual void download_archive(BlockSeqno masterchain_seqno, ShardIdFull shard_prefix, std::string tmp_dir,
                                   td::Timestamp timeout, td::Promise<std::string> promise) {
     }
-    virtual void download_out_msg_queue_proof(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                              block::ImportedMsgQueueLimits limits, td::Timestamp timeout,
-                                              td::Promise<std::vector<td::Ref<OutMsgQueueProof>>> promise) {
-    }
     virtual void new_key_block(BlockHandle handle) {
     }
   };
@@ -444,10 +440,6 @@ class ValidatorManagerInterface : public td::actor::Actor {
   virtual void add_collator(adnl::AdnlNodeIdShort id) {
   }
   virtual void del_collator(adnl::AdnlNodeIdShort id) {
-  }
-
-  virtual void add_out_msg_queue_proof(ShardIdFull dst_shard, td::Ref<OutMsgQueueProof> proof) {
-    LOG(ERROR) << "Unimplemented add_out_msg_queu_proof - ignore broadcast";
   }
 
   virtual void add_shard_block_retainer(adnl::AdnlNodeIdShort id) {

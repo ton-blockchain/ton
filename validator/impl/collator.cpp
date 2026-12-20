@@ -1133,7 +1133,7 @@ void Collator::got_neighbor_msg_queue(unsigned i, Ref<OutMsgQueueProof> res) {
     state_root = neighbor_proof_builders_.back().second.root();
     if (full_collated_data_ && !block_id.is_masterchain()) {
       neighbor_proof_builders_.back().second.set_cell_load_callback(
-          [&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+          [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
     }
   }
   auto state = ShardStateQ::fetch(block_id, {}, state_root);
@@ -1254,7 +1254,8 @@ bool Collator::unpack_merge_last_state() {
   // 1. prepare for creating a MerkleUpdate based on previous state
   state_usage_tree_ = std::make_shared<vm::CellUsageTree>(prev_state_root_pure_);
   if (full_collated_data_ && !is_masterchain()) {
-    state_usage_tree_->set_cell_load_callback([&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+    state_usage_tree_->set_cell_load_callback(
+        [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
   }
   prev_state_root_ = vm::UsageCell::create(prev_state_root_pure_, state_usage_tree_->root_ptr());
   // 2. extract back slightly virtualized roots of the two original states
@@ -1301,7 +1302,8 @@ bool Collator::unpack_last_state() {
   // prepare for creating a MerkleUpdate based on previous state
   state_usage_tree_ = std::make_shared<vm::CellUsageTree>(prev_state_root_pure_);
   if (full_collated_data_ && !is_masterchain()) {
-    state_usage_tree_->set_cell_load_callback([&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+    state_usage_tree_->set_cell_load_callback(
+        [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
   }
   prev_state_root_ = vm::UsageCell::create(prev_state_root_pure_, state_usage_tree_->root_ptr());
   // unpack previous state
@@ -1700,6 +1702,7 @@ bool Collator::check_this_shard_mc_info() {
       auto tmp_now = std::max<td::uint32>(config_->utime, (unsigned)std::time(nullptr));
       if (shard_splitting_enabled && tmp_now >= left->fsm_utime() && tmp_now + 13 < left->fsm_utime_end()) {
         now_upper_limit_ = left->fsm_utime_end() - 11;  // ultimate value of now_ must be at most now_upper_limit_
+        now_lower_limit_ = left->fsm_utime();
         before_split_ = true;
         LOG(INFO) << "BEFORE_SPLIT set for the new block of shard " << shard_;
       }
@@ -2228,7 +2231,8 @@ bool Collator::init_utime() {
 
   auto prev = std::max<td::uint32>(config_->utime, prev_now_);
   double now = params_.utime ? params_.utime.value() : td::Clocks::system();
-  now_ms_ = std::max((td::uint64)(prev + (allow_same_timestamp_ ? 0 : 1)) * 1000, (td::uint64)(now * 1000));
+  now_ms_ = std::max({(td::uint64)(prev + (allow_same_timestamp_ ? 0 : 1)) * 1000, (td::uint64)(now * 1000),
+                      (td::uint64)now_lower_limit_ * 1000});
   now_ = (UnixTime)(now_ms_ / 1000);
   if (now_ > now_upper_limit_) {
     return fatal_error(
@@ -2887,7 +2891,8 @@ bool Collator::init_account_storage_dict(block::Account& account) {
       }
     }
     dict.mpb = vm::MerkleProofBuilder(std::move(dict_root));
-    dict.mpb.set_cell_load_callback([&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+    dict.mpb.set_cell_load_callback(
+        [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
   }
   auto S = account.init_account_storage_stat(dict.mpb.root());
   if (S.is_error()) {
@@ -4429,10 +4434,8 @@ td::actor::Task<bool> Collator::process_inbound_external_messages() {
     if (r == 0) {
       bad_ext_msgs_.emplace_back(ext_msg_ref->hash_norm());
     }
-    if (r > 0) {
-      full = !block_limit_status_->fits(block::ParamLimits::cl_soft);
-      block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
-    }
+    full = !block_limit_status_->fits(block::ParamLimits::cl_soft);
+    block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
   }
   co_return true;
 }
@@ -6364,14 +6367,6 @@ bool Collator::create_block() {
       vm::load_cell_slice(new_block).print_rec(sb);
     };
   }
-  {
-    auto tlb_cache = tlb::TLB::ValidateCache::create_for_type(&block::gen::t_Transaction);
-    tlb::TLB::ValidateCache::Guard guard(&tlb_cache);
-    LOG(INFO) << "verifying new Block";
-    if (!block::gen::t_Block.validate_ref(10000000, new_block)) {
-      return fatal_error("new Block failed to pass automatic validity tests");
-    }
-  }
   LOG(INFO) << "new Block created";
   return true;
 }
@@ -6888,12 +6883,13 @@ void Collator::finalize_stats() {
  * In this case, loaded cell is stored in a separate StorageStat for the storage dict of the account (if it exists).
  *
  * @param loaded_cell Loaded cell
+ * @param repeat_callback Set to true if callback should be repeated when the same tree node is loaded again
  */
-void Collator::on_cell_loaded(const vm::LoadedCell& loaded_cell) {
+void Collator::on_cell_loaded(const vm::LoadedCell& loaded_cell, bool& repeat_callback) {
   auto context = block::StorageStatCalculationContext::get();
-  vm::ProofStorageStat* stat = (context && context->calculating_storage_stat() && current_tx_storage_dict_
-                                    ? &current_tx_storage_dict_->proof_stat
-                                    : &collated_data_stat);
+  bool is_storage_stat_context = context && context->calculating_storage_stat() && current_tx_storage_dict_;
+  vm::ProofStorageStat* stat = is_storage_stat_context ? &current_tx_storage_dict_->proof_stat : &collated_data_stat;
+  repeat_callback = is_storage_stat_context;
   if (block_limit_status_) {
     block_limit_status_->collated_data_size_estimate -= stat->estimate_proof_size();
   }

@@ -18,7 +18,7 @@
 */
 #pragma once
 
-#include "td/utils/Hash.h"
+#include "td/utils/HashTableUtils.h"
 
 #if TD_HAVE_ABSL
 #include <absl/container/btree_map.h>
@@ -32,16 +32,16 @@
 namespace td {
 
 #if TD_HAVE_ABSL
-template <class Key, class Value, class H = Hash<Key>>
+template <class Key, class Value, class H = TableHash<Key>>
 using HashMap = absl::flat_hash_map<Key, Value, H>;
-template <class Key, class Value, class H = Hash<Key>, class E = std::equal_to<>>
+template <class Key, class Value, class H = TableHash<Key>, class E = std::equal_to<>>
 using NodeHashMap = absl::node_hash_map<Key, Value, H, E>;
 template <class Key, class Value>
 using BTreeMap = absl::btree_map<Key, Value>;
 #else
-template <class Key, class Value, class H = Hash<Key>>
+template <class Key, class Value, class H = TableHash<Key>>
 using HashMap = std::unordered_map<Key, Value, H>;
-template <class Key, class Value, class H = Hash<Key>>
+template <class Key, class Value, class H = TableHash<Key>>
 using NodeHashMap = std::unordered_map<Key, Value, H>;
 template <class Key, class Value>
 using BTreeMap = std::map<Key, Value>;

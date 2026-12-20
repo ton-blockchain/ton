@@ -321,6 +321,9 @@ class OverlayImpl : public Overlay {
   bool check_src_peer(const adnl::AdnlNodeIdShort &id);
   bool is_persistent_node(const adnl::AdnlNodeIdShort &id);
   bool is_twostep_intermediate_node(const adnl::AdnlNodeIdShort &id);
+  bool twostep_sign_overlay_id() const {
+    return opts_.twostep_sign_overlay_id_;
+  }
   size_t persistent_node_count();
   void iterate_all_peers(std::function<void(const adnl::AdnlNodeIdShort &key, OverlayPeer &peer)> cb);
 

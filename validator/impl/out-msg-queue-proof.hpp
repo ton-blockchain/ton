@@ -42,7 +42,6 @@ class OutMsgQueueImporter : public td::actor::Actor {
   void new_masterchain_block_notification(td::Ref<MasterchainState> state, std::set<ShardIdFull> collating_shards);
   void get_neighbor_msg_queue_proofs(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks, td::Timestamp timeout,
                                      td::Promise<std::map<BlockIdExt, td::Ref<OutMsgQueueProof>>> promise);
-  void add_out_msg_queue_proof(ShardIdFull dst_shard, td::Ref<OutMsgQueueProof> proof);
 
   void update_options(td::Ref<ValidatorManagerOptions> opts) {
     opts_ = std::move(opts);
@@ -80,8 +79,6 @@ class OutMsgQueueImporter : public td::actor::Actor {
   std::map<std::pair<ShardIdFull, BlockIdExt>, SmallCacheEntry> small_cache_;
 
   void get_proof_local(std::shared_ptr<CacheEntry> entry, BlockIdExt block);
-  void get_proof_import(std::shared_ptr<CacheEntry> entry, std::vector<BlockIdExt> blocks,
-                        block::ImportedMsgQueueLimits limits);
   enum class ProofSource { SmallCache, Broadcast, Query, Local };
   void got_proof(std::shared_ptr<CacheEntry> entry, std::vector<td::Ref<OutMsgQueueProof>> proofs,
                  ProofSource proof_source);
@@ -89,36 +86,6 @@ class OutMsgQueueImporter : public td::actor::Actor {
   bool check_timeout(std::shared_ptr<CacheEntry> entry);
 
   constexpr static const double CACHE_TTL = 60.0;
-};
-
-class BuildOutMsgQueueProof : public td::actor::Actor {
- public:
-  BuildOutMsgQueueProof(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks, block::ImportedMsgQueueLimits limits,
-                        td::actor::ActorId<ValidatorManagerInterface> manager,
-                        td::Promise<tl_object_ptr<ton_api::tonNode_outMsgQueueProof>> promise)
-      : dst_shard_(dst_shard), limits_(limits), manager_(manager), promise_(std::move(promise)) {
-    blocks_.resize(blocks.size());
-    for (size_t i = 0; i < blocks_.size(); ++i) {
-      blocks_[i].id = blocks[i];
-    }
-  }
-
-  void abort_query(td::Status reason);
-  void start_up() override;
-  void got_masterchain_state(Ref<MasterchainState> mc_state);
-  void got_state_root(size_t i, Ref<vm::Cell> root);
-  void got_block_root(size_t i, Ref<vm::Cell> root);
-  void build_proof();
-
- private:
-  ShardIdFull dst_shard_;
-  std::vector<OutMsgQueueProof::OneBlock> blocks_;
-  block::ImportedMsgQueueLimits limits_;
-
-  td::actor::ActorId<ValidatorManagerInterface> manager_;
-  td::Promise<tl_object_ptr<ton_api::tonNode_outMsgQueueProof>> promise_;
-
-  size_t pending = 0;
 };
 
 }  // namespace validator

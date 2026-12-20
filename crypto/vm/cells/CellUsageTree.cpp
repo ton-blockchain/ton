@@ -129,12 +129,16 @@ CellUsageTree::NodeId CellUsageTree::get_child(NodeId node_id, unsigned ref_id) 
 }
 
 void CellUsageTree::on_load(NodeId node_id, const Cell::LoadedCell& loaded_cell) {
-  if (ignore_loads_ || nodes_[node_id].is_loaded) {
+  if (ignore_loads_ || !nodes_[node_id].call_load_callback) {
     return;
   }
   nodes_[node_id].is_loaded = true;
+  bool repeat_callback = false;
   if (cell_load_callback_) {
-    cell_load_callback_(loaded_cell);
+    cell_load_callback_(loaded_cell, repeat_callback);
+  }
+  if (!repeat_callback) {
+    nodes_[node_id].call_load_callback = false;
   }
 }
 
