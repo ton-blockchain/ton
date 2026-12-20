@@ -642,6 +642,7 @@ bool ValidateQuery::init_parse() {
   is_key_block_ = info.key_block;
   prev_key_seqno_ = info.prev_key_block_seqno;
   min_ref_mc_seqno_ = info.min_ref_mc_seqno;
+  serialize_mode_23_ = (info.flags & 2);
   REJECT_UNLESS(after_split_ == info.after_split);
   REJECT_UNLESS_MSG(validator_set_->get_catchain_seqno() == info.gen_catchain_seqno,
                     PSTRING() << "block header declares cc_seqno " << info.gen_catchain_seqno << ", expected "
@@ -1182,6 +1183,7 @@ bool ValidateQuery::try_unpack_mc_state() {
     store_out_msg_queue_size_ = config_->has_capability(ton::capStoreOutMsgQueueSize);
     msg_metadata_enabled_ = config_->has_capability(ton::capMsgMetadata);
     deferring_messages_enabled_ = config_->has_capability(ton::capDeferMessages);
+    REJECT_UNLESS_MSG(serialize_mode_23_ == (global_version_ >= 19), "wrong serialize_mode_23 flag in block info");
   } catch (vm::VmError& err) {
     return fatal_error(-666, err.get_msg());
   } catch (vm::VmVirtError& err) {

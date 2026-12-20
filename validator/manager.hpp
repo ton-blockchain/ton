@@ -290,7 +290,7 @@ class ValidatorManagerImpl : public ValidatorManager {
   std::map<ShardTopBlockDescriptionId, ShardTopBlock> shard_blocks_;
   std::set<BlockIdExt> active_shard_block_desc_generation_;
 
-  td::LRUCache<BlockIdExt, td::BufferSlice> cached_block_data_{/* max_size = */ 256};
+  td::LRUCache<BlockIdExt, block::BlockDataWithHashes> cached_block_data_{/* max_size = */ 256};
   td::LRUCache<BlockIdExt, PendingBlockFinality> pending_block_finality_{/* max_size = */ 256};
   std::set<BlockIdExt> active_broadcast_checks_;
 
@@ -387,7 +387,7 @@ class ValidatorManagerImpl : public ValidatorManager {
   void validate_block_proof_link(BlockIdExt block_id, td::BufferSlice proof, td::Promise<td::Unit> promise) override;
   void validate_block_proof_rel(BlockIdExt block_id, BlockIdExt rel_block_id, td::BufferSlice proof,
                                 td::Promise<td::Unit> promise) override;
-  void got_next_masterchain_block(ReceivedBlock block, td::Promise<BlockHandle> promise) override;
+  void got_next_masterchain_block(Ref<BlockData> block, td::Promise<BlockHandle> promise) override;
   td::Status check_need_generate_shard_block_description(BlockIdExt block_id, CatchainSeqno cc_seqno);
   td::actor::Task<> generate_shard_block_description(BlockIdExt block_id, Ref<block::BlockSignatureSet> sig_set);
 
@@ -409,7 +409,7 @@ class ValidatorManagerImpl : public ValidatorManager {
                                   td::Promise<td::BufferSlice> promise) override;
   void get_previous_persistent_state_files(
       BlockSeqno cur_mc_seqno, td::Promise<std::vector<std::pair<std::string, ShardIdFull>>> promise) override;
-  void get_cached_candidate_data(BlockIdExt id, td::Promise<td::BufferSlice> promise) override;
+  void get_cached_candidate_data(BlockIdExt id, td::Promise<block::BlockDataWithHashes> promise) override;
   void get_block_proof(BlockHandle handle, td::Promise<td::BufferSlice> promise) override;
   void get_block_proof_link(BlockHandle block_id, td::Promise<td::BufferSlice> promise) override;
   void get_key_block_proof(BlockIdExt block_id, td::Promise<td::BufferSlice> promise) override;
@@ -528,7 +528,7 @@ class ValidatorManagerImpl : public ValidatorManager {
   void get_last_liteserver_state_block(td::Promise<std::pair<td::Ref<MasterchainState>, BlockIdExt>> promise) override;
   void get_shard_client_state_block(td::Promise<std::pair<td::Ref<MasterchainState>, BlockIdExt>> promise) override;
 
-  td::actor::Task<ReceivedBlock> send_get_block_request(BlockIdExt id, td::uint32 priority) override;
+  td::actor::Task<block::BlockDataWithHashes> send_get_block_request(BlockIdExt id, td::uint32 priority) override;
   void send_get_zero_state_request(BlockIdExt id, td::uint32 priority, td::Promise<td::BufferSlice> promise) override;
   void send_get_persistent_state_request(BlockIdExt id, BlockIdExt masterchain_block_id, PersistentStateType type,
                                          td::uint32 priority, td::Promise<td::BufferSlice> promise) override;
@@ -573,7 +573,7 @@ class ValidatorManagerImpl : public ValidatorManager {
   }
 
   td::actor::Task<> check_pending_block_needed(BlockIdExt block_id, bool check_block_received = true);
-  td::actor::Task<> add_cached_block_data(BlockIdExt block_id, CatchainSeqno cc_seqno, td::BufferSlice data,
+  td::actor::Task<> add_cached_block_data(BlockIdExt block_id, CatchainSeqno cc_seqno, block::BlockDataWithHashes data,
                                           BroadcastSource source) override;
   td::actor::Task<> try_process_pending_block_finality(BlockIdExt block_id);
   td::actor::Task<> try_process_pending_block_finality_inner(BlockIdExt block_id);

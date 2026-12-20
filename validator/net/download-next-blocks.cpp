@@ -23,6 +23,7 @@
 #include "validator/full-node.h"
 
 #include "download-next-blocks.hpp"
+#include "fabric.h"
 #include "full-node-serializer.hpp"
 
 namespace ton {
@@ -97,9 +98,8 @@ td::actor::Task<> DownloadNextBlocks::run() {
       VLOG(full_node, DEBUG) << "Next block already stored";
       auto block =
           co_await td::actor::ask(validator_manager_, &ValidatorManagerInterface::get_block_data_from_db, next_handle);
-      ReceivedBlock result{.id = block->block_id(), .data = block->data()};
       handle_ = co_await td::actor::ask(validator_manager_, &ValidatorManagerInterface::got_next_masterchain_block,
-                                        std::move(result));
+                                        std::move(block));
       success_ = success_local_ = true;
       co_return {};
     }
@@ -151,22 +151,20 @@ td::actor::Task<> DownloadNextBlocks::run() {
 
 td::actor::Task<> DownloadNextBlocks::process_block(tl_object_ptr<ton_api::tonNode_DataFull> obj) {
   BlockIdExt id;
-  td::BufferSlice proof, block_data;
+  td::BufferSlice proof;
+  block::BlockDataWithHashes data;
   bool is_link;
-  CO_TRY(deserialize_block_full(*obj, id, proof, block_data, is_link, overlay::Overlays::max_fec_broadcast_size())
+  CO_TRY(deserialize_block_full(*obj, id, proof, data, is_link, overlay::Overlays::max_fec_broadcast_size())
              .trace("deserialize block"));
   if (is_link) {
     co_return td::Status::Error(ErrorCode::protoviolation, "node doesn't have proof for this block");
   }
-  if (td::sha256_bits256(block_data.as_slice()) != id.file_hash) {
-    co_return td::Status::Error(ErrorCode::protoviolation, "received data with bad hash");
-  }
   co_await td::actor::ask(validator_manager_, &ValidatorManagerInterface::validate_block_is_next_proof, handle_->id(),
                           id, std::move(proof));
-  VLOG(full_node, WARNING) << "Block data receive type=query block_id=" << id << " data_size=" << block_data.size();
-  ReceivedBlock result{.id = id, .data = std::move(block_data)};
+  VLOG(full_node, WARNING) << "Block data receive type=query block_id=" << id << " data_size=" << data.data.size();
+  auto block = CO_TRY(create_block(id, std::move(data)));
   handle_ = co_await td::actor::ask(validator_manager_, &ValidatorManagerInterface::got_next_masterchain_block,
-                                    std::move(result));
+                                    std::move(block));
   success_ = true;
   VLOG(full_node, DEBUG) << "Downloaded block " << id;
   co_return {};

@@ -827,4 +827,20 @@ struct MsgMetadata {
   bool operator!=(const MsgMetadata& other) const;
 };
 
+struct BlockDataWithHashes {
+  td::BufferSlice data;
+  td::optional<td::BufferSlice> boc_hashes;  // Only for for mode-23 blocks (no internal hashes in data)
+
+  BlockDataWithHashes clone() const {
+    return BlockDataWithHashes{.data = data.clone(), .boc_hashes = boc_hashes.clone()};
+  }
+};
+
+// Block is serialized with mode 23 (new blocks) or 31 (old blocks)
+td::Result<td::BufferSlice> serialize_block(td::Ref<vm::Cell> root);
+td::Result<BlockDataWithHashes> serialize_block_with_hashes(td::Ref<vm::Cell> root);
+td::Result<td::BufferSlice> serialize_block_boc_hashes(td::Ref<vm::Cell> root);
+td::Result<bool> is_new_block_serialization_mode(td::Ref<vm::Cell> root);
+td::Result<bool> is_new_block_serialization_mode(td::Slice data);
+
 }  // namespace block

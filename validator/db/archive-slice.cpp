@@ -225,19 +225,44 @@ class PackageReader : public td::actor::Actor {
   std::shared_ptr<PackageStatistics> statistics_;
 };
 
-static std::string get_package_file_name(PackageId p_id, ShardIdFull shard_prefix, bool legacy = false) {
+static std::string get_package_file_name(PackageId p_id, std::optional<ShardIdFull> shard_or_extra,
+                                         bool legacy = false) {
   td::StringBuilder sb;
   sb << p_id.name();
-  if (!shard_prefix.is_masterchain()) {
-    sb << ".";
-    sb << shard_prefix.workchain << (legacy ? ":" : "_") << shard_to_str(shard_prefix.shard);
+  if (shard_or_extra) {
+    ShardIdFull &shard_prefix = shard_or_extra.value();
+    if (!shard_prefix.is_masterchain()) {
+      sb << ".";
+      sb << shard_prefix.workchain << (legacy ? ":" : "_") << shard_to_str(shard_prefix.shard);
+    }
+  } else {
+    sb << ".extra";
   }
   sb << ".pack";
   return sb.as_cslice().str();
 }
 
-static std::string package_info_to_str(BlockSeqno seqno, ShardIdFull shard_prefix) {
-  return PSTRING() << seqno << "." << shard_prefix.workchain << ":" << shard_to_str(shard_prefix.shard);
+static std::string package_info_to_str(BlockSeqno seqno, std::optional<ShardIdFull> shard_or_extra) {
+  if (shard_or_extra) {
+    ShardIdFull &shard_prefix = shard_or_extra.value();
+    return PSTRING() << seqno << "." << shard_prefix.workchain << ":" << shard_to_str(shard_prefix.shard);
+  }
+  return PSTRING() << seqno << ".extra";
+}
+
+static td::Result<std::pair<BlockSeqno, std::optional<ShardIdFull>>> parse_package_info(std::string s) {
+  auto pos = s.find('.');
+  TRY_BOOL_MSG(pos != std::string::npos, "invalid package info");
+  TRY_RESULT(seqno, td::to_integer_safe<BlockSeqno>(s.substr(0, pos)));
+  std::optional<ShardIdFull> shard_or_extra;
+  s = s.substr(pos + 1);
+  if (s != "extra") {
+    WorkchainId wc;
+    unsigned long long shard;
+    TRY_BOOL_MSG(sscanf(s.c_str(), "%d:%016llx", &wc, &shard) == 2, "failed to parse shard id");
+    shard_or_extra = ShardIdFull(wc, shard);
+  }
+  return std::make_pair(seqno, shard_or_extra);
 }
 
 void ArchiveSlice::tear_down() {
@@ -353,8 +378,81 @@ void ArchiveSlice::update_handle(BlockHandle handle, td::Promise<td::Unit> promi
   });
 }
 
-td::actor::Task<> ArchiveSlice::add_block(BlockHandle handle,
-                                          std::vector<std::pair<FileReference, td::BufferSlice>> files) {
+static void extract_block_files(BlockIdExt id, BlockFiles files, td::KeyValue &kv,
+                                std::vector<std::pair<FileReference, td::BufferSlice>> &files_to_add,
+                                std::vector<std::pair<FileReference, td::BufferSlice>> &files_to_add_extra) {
+  bool boc_hashes_in_extra =
+      files.boc_hashes && files.data && files.boc_hashes.value().size() * 3 > files.data.value().size();
+  if (files.data) {
+    files_to_add.emplace_back(fileref::Block{id}, std::move(files.data.value()));
+  }
+  if (files.boc_hashes) {
+    (boc_hashes_in_extra ? files_to_add_extra : files_to_add)
+        .emplace_back(fileref::BlockHashes{id}, std::move(files.boc_hashes.value()));
+  }
+  if (files.proof) {
+    files_to_add.emplace_back(fileref::Proof{id}, std::move(files.proof.value()));
+  }
+  if (files.proof_link) {
+    files_to_add.emplace_back(fileref::ProofLink{id}, std::move(files.proof_link.value()));
+  }
+  erase_if(files_to_add, [&](std::pair<FileReference, td::BufferSlice> &f) -> bool {
+    std::string value;
+    return kv.get(f.first.hash().to_hex(), value).ensure().move_as_ok() == td::KeyValue::GetStatus::Ok;
+  });
+  erase_if(files_to_add_extra, [&](std::pair<FileReference, td::BufferSlice> &f) -> bool {
+    std::string value;
+    return kv.get(f.first.hash().to_hex(), value).ensure().move_as_ok() == td::KeyValue::GetStatus::Ok;
+  });
+}
+
+td::actor::StartedTask<> ArchiveSlice::add_files_to_package(
+    td::uint32 idx, std::vector<std::pair<FileReference, td::BufferSlice>> files) {
+  std::vector<std::pair<std::string, td::BufferSlice>> entries;
+  std::vector<td::Bits256> file_keys;
+  entries.reserve(files.size());
+  file_keys.reserve(files.size());
+  for (auto &[ref, data] : files) {
+    entries.emplace_back(ref.filename(), std::move(data));
+    file_keys.push_back(ref.hash());
+  }
+  auto [task, promise] = td::actor::StartedTask<>::make_bridge();
+  // Like add_file, enqueue the index update directly from the writer so it follows append order.
+  td::actor::send_closure(
+      packages_.at(idx)->writer, &PackageWriter::append_multi, std::move(entries),
+      [SelfId = actor_id(this), promise = std::move(promise), idx,
+       file_keys = std::move(file_keys)](td::Result<std::pair<std::vector<td::uint64>, td::uint64>> R) mutable {
+        TRY_RESULT_PROMISE(promise, result, std::move(R));
+        td::actor::send_closure(SelfId, &ArchiveSlice::add_files_to_package_cont, idx, std::move(file_keys),
+                                std::move(result), std::move(promise));
+      });
+  return std::move(task);
+}
+
+void ArchiveSlice::add_files_to_package_cont(td::uint32 idx, std::vector<td::Bits256> file_keys,
+                                             std::pair<std::vector<td::uint64>, td::uint64> result,
+                                             td::Promise<> promise) {
+  if (destroyed_) {
+    promise.set_error(td::Status::Error(ErrorCode::notready, "package already gc'd"));
+    return;
+  }
+  auto &[offsets, pack_size] = result;
+  CHECK(offsets.size() == file_keys.size());
+  begin_transaction();
+  if (sliced_mode_) {
+    kv_->set(PSTRING() << "status." << idx, td::to_string(pack_size)).ensure();
+  } else {
+    CHECK(!idx);
+    kv_->set("status", td::to_string(pack_size)).ensure();
+  }
+  bool is_extra = packages_.at(idx)->is_extra();
+  for (size_t i = 0; i < offsets.size(); ++i) {
+    kv_->set(file_keys[i].to_hex(), (is_extra ? "extra." : "") + td::to_string(offsets[i])).ensure();
+  }
+  promise.set_value(td::Unit{});
+}
+
+td::actor::Task<> ArchiveSlice::add_block(BlockHandle handle, BlockFiles files) {
   if (destroyed_) {
     co_return td::Status::Error(ErrorCode::notready, "package already gc'd");
   }
@@ -365,31 +463,26 @@ td::actor::Task<> ArchiveSlice::add_block(BlockHandle handle,
   SCOPE_EXIT {
     end_async_query();
   };
-  auto p = co_await choose_package(handle, true);
-  std::vector<std::pair<std::string, td::BufferSlice>> files_to_add;
-  std::vector<FileReference> files_to_add_refs;
-  for (auto &[file_ref, data] : files) {
-    std::string value;
-    auto r = kv_->get(file_ref.hash().to_hex(), value).ensure().move_as_ok();
-    if (r == td::KeyValue::GetStatus::NotFound) {
-      files_to_add.emplace_back(file_ref.filename(), std::move(data));
-      files_to_add_refs.push_back(file_ref);
-    }
+  std::vector<std::pair<FileReference, td::BufferSlice>> files_to_add, files_to_add_extra;
+  extract_block_files(handle->id(), std::move(files), *kv_, files_to_add, files_to_add_extra);
+  std::vector<td::actor::StartedTask<>> tasks;
+  auto pack = CO_TRY(choose_package(handle, true));
+  if (!files_to_add_extra.empty()) {
+    auto pack_extra = CO_TRY(choose_extra_package(handle, true));
+    tasks.push_back(add_files_to_package(pack_extra->idx, std::move(files_to_add_extra)));
   }
-  auto [offsets, pack_size] = co_await td::actor::ask(p->writer, &PackageWriter::append_multi, std::move(files_to_add));
+  if (!files_to_add.empty()) {
+    tasks.push_back(add_files_to_package(pack->idx, std::move(files_to_add)));
+  }
+  auto results = co_await td::actor::all_wrap(std::move(tasks));
+  for (auto &result : results) {
+    CO_TRY(std::move(result));
+  }
   if (destroyed_) {
     co_return td::Status::Error(ErrorCode::notready, "package already gc'd");
   }
+
   begin_transaction();
-  if (sliced_mode_) {
-    kv_->set(PSTRING() << "status." << p->idx, td::to_string(pack_size)).ensure();
-  } else {
-    CHECK(!p->idx);
-    kv_->set("status", td::to_string(pack_size)).ensure();
-  }
-  for (size_t i = 0; i < offsets.size(); ++i) {
-    kv_->set(files_to_add_refs.at(i).hash().to_hex(), td::to_string(offsets.at(i))).ensure();
-  }
   handle->set_handle_moved_to_archive();
   handle->set_moved_to_archive();
   if (!handle->id().is_masterchain()) {
@@ -507,15 +600,8 @@ void ArchiveSlice::get_file(ConstBlockHandle handle, FileReference ref_id, td::P
   }
   before_query();
   std::string value;
-  auto R = kv_->get(ref_id.hash().to_hex(), value);
-  R.ensure();
-  if (R.move_as_ok() == td::KeyValue::GetStatus::NotFound) {
-    promise.set_error(td::Status::Error(
-        ErrorCode::notready, PSTRING() << "file " << ref_id.filename() << " not in archive slice " << get_name()));
-    return;
-  }
-  auto offset = td::to_integer<td::uint64>(value);
-  TRY_RESULT_PROMISE(promise, p, choose_package(handle, false));
+  TRY_RESULT_PROMISE(promise, location, get_file_location(handle, ref_id));
+  auto [p, offset] = location;
   promise = begin_async_query(std::move(promise));
   auto P = td::PromiseCreator::lambda(
       [promise = std::move(promise)](td::Result<std::pair<std::string, td::BufferSlice>> R) mutable {
@@ -687,6 +773,10 @@ void ArchiveSlice::get_slice(td::uint64 archive_id, td::uint64 offset, td::uint3
   } else {
     TRY_RESULT_PROMISE_ASSIGN(promise, p, choose_package(value, ShardIdFull{masterchainId}, false));
   }
+  if (p->is_extra()) {
+    promise.set_error(td::Status::Error(ErrorCode::error, "loading extra.pack is not allowed"));
+    return;
+  }
   promise = begin_async_query(std::move(promise));
   td::actor::create_actor<db::ReadFile>("readfile", p->path, offset, limit, 0, std::move(promise)).release();
 }
@@ -749,20 +839,18 @@ void ArchiveSlice::before_query() {
           if (R2.move_as_ok() == td::KeyValue::GetStatus::Ok) {
             ver = td::to_integer<td::uint32>(value);
           }
-          td::uint32 seqno;
-          ShardIdFull shard_prefix;
+          BlockSeqno seqno;
+          std::optional<ShardIdFull> shard_or_extra;
           if (shard_separated_) {
             R2 = kv_->get(PSTRING() << "info." << i, value);
             R2.ensure();
             CHECK(R2.move_as_ok() == td::KeyValue::GetStatus::Ok);
-            unsigned long long shard;
-            CHECK(sscanf(value.c_str(), "%u.%d:%016llx", &seqno, &shard_prefix.workchain, &shard) == 3);
-            shard_prefix.shard = shard;
+            std::tie(seqno, shard_or_extra) = parse_package_info(std::move(value)).ensure().move_as_ok();
           } else {
             seqno = archive_id_ + slice_size_ * i;
-            shard_prefix = ShardIdFull{masterchainId};
+            shard_or_extra = ShardIdFull{masterchainId};
           }
-          add_package(seqno, shard_prefix, len, ver);
+          add_package(seqno, shard_or_extra, len, ver);
         }
       } else {
         auto len = td::to_integer<td::uint64>(value);
@@ -1000,7 +1088,8 @@ ArchiveSlice::ArchiveSlice(td::uint32 archive_id, bool key_blocks_only, bool tem
 }
 
 td::Result<ArchiveSlice::PackageInfo *> ArchiveSlice::choose_package(BlockSeqno masterchain_seqno,
-                                                                     ShardIdFull shard_prefix, bool force) {
+                                                                     std::optional<ShardIdFull> shard_or_extra,
+                                                                     bool force) {
   if (temp_ || key_blocks_only_ || !sliced_mode_) {
     return packages_[0].get();
   }
@@ -1010,12 +1099,12 @@ td::Result<ArchiveSlice::PackageInfo *> ArchiveSlice::choose_package(BlockSeqno 
   masterchain_seqno -= (masterchain_seqno - archive_id_) % slice_size_;
   CHECK((masterchain_seqno - archive_id_) % slice_size_ == 0);
   if (!shard_separated_) {
-    shard_prefix = ShardIdFull{masterchainId};
-  } else if (!shard_prefix.is_masterchain()) {
-    shard_prefix.shard |= 1;  // In case length is < split depth
-    shard_prefix = ton::shard_prefix(shard_prefix, shard_split_depth_);
+    shard_or_extra = ShardIdFull{masterchainId};
+  } else if (shard_or_extra && !shard_or_extra.value().is_masterchain()) {
+    shard_or_extra.value().shard |= 1;  // In case length is < split depth
+    shard_or_extra = ton::shard_prefix(shard_or_extra.value(), shard_split_depth_);
   }
-  auto it = id_to_package_.find({masterchain_seqno, shard_prefix});
+  auto it = id_to_package_.find({masterchain_seqno, shard_or_extra});
   if (it == id_to_package_.end()) {
     if (!force) {
       return td::Status::Error(ErrorCode::notready, "no such package");
@@ -1026,10 +1115,10 @@ td::Result<ArchiveSlice::PackageInfo *> ArchiveSlice::choose_package(BlockSeqno 
     kv_->set(PSTRING() << "status." << v, "0").ensure();
     kv_->set(PSTRING() << "version." << v, td::to_string(default_package_version())).ensure();
     if (shard_separated_) {
-      kv_->set(PSTRING() << "info." << v, package_info_to_str(masterchain_seqno, shard_prefix)).ensure();
+      kv_->set(PSTRING() << "info." << v, package_info_to_str(masterchain_seqno, shard_or_extra)).ensure();
     }
     commit_transaction_now();
-    add_package(masterchain_seqno, shard_prefix, 0, default_package_version());
+    add_package(masterchain_seqno, shard_or_extra, 0, default_package_version());
     return packages_[v].get();
   } else {
     return packages_[it->second].get();
@@ -1044,10 +1133,39 @@ td::Result<ArchiveSlice::PackageInfo *> ArchiveSlice::choose_package(const Const
   return choose_package(0, ShardIdFull{masterchainId}, true);
 }
 
-void ArchiveSlice::add_package(td::uint32 seqno, ShardIdFull shard_prefix, td::uint64 size, td::uint32 version) {
+td::Result<ArchiveSlice::PackageInfo *> ArchiveSlice::choose_extra_package(const ConstBlockHandle &handle, bool force) {
+  if (handle) {
+    return choose_package(handle->id().is_masterchain() ? handle->id().seqno() : handle->masterchain_ref_block(), {},
+                          force);
+  }
+  return choose_package(0, {}, true);
+}
+
+td::Result<std::pair<ArchiveSlice::PackageInfo *, td::uint64>> ArchiveSlice::get_file_location(ConstBlockHandle handle,
+                                                                                               FileReference ref_id) {
+  std::string value;
+  auto status = kv_->get(ref_id.hash().to_hex(), value).ensure().move_as_ok();
+  if (status == td::KeyValue::GetStatus::NotFound) {
+    return td::Status::Error(ErrorCode::notready,
+                             PSTRING() << "file " << ref_id.filename() << " not in archive slice " << get_name());
+  }
+  PackageInfo *p;
+  td::uint64 offset;
+  if (value.starts_with("extra.")) {
+    TRY_RESULT_ASSIGN(offset, td::to_integer_safe<td::uint64>(td::as_slice(value).substr(strlen("extra."))));
+    TRY_RESULT_ASSIGN(p, choose_extra_package(handle, false));
+  } else {
+    TRY_RESULT_ASSIGN(offset, td::to_integer_safe<td::uint64>(value));
+    TRY_RESULT_ASSIGN(p, choose_package(handle, false));
+  }
+  return std::make_pair(p, offset);
+}
+
+void ArchiveSlice::add_package(td::uint32 seqno, std::optional<ShardIdFull> shard_or_extra, td::uint64 size,
+                               td::uint32 version) {
   PackageId p_id{seqno, key_blocks_only_, temp_};
-  std::string path_legacy = PSTRING() << db_root_ << p_id.path() << get_package_file_name(p_id, shard_prefix, true);
-  std::string path_new = PSTRING() << db_root_ << p_id.path() << get_package_file_name(p_id, shard_prefix, false);
+  std::string path_legacy = PSTRING() << db_root_ << p_id.path() << get_package_file_name(p_id, shard_or_extra, true);
+  std::string path_new = PSTRING() << db_root_ << p_id.path() << get_package_file_name(p_id, shard_or_extra, false);
   if (path_legacy != path_new && td::stat(path_legacy).is_ok() && td::stat(path_new).is_ok()) {
     auto S = repair_pack_files(path_new, path_legacy, version, size);
     if (S.is_error()) {
@@ -1071,10 +1189,10 @@ void ArchiveSlice::add_package(td::uint32 seqno, ShardIdFull shard_prefix, td::u
     statistics_.pack_statistics->record_open();
   }
   auto idx = td::narrow_cast<td::uint32>(packages_.size());
-  id_to_package_[{seqno, shard_prefix}] = idx;
+  id_to_package_[{seqno, shard_or_extra}] = idx;
   if (finalized_) {
     packages_.push_back(std::make_unique<PackageInfo>(nullptr, td::actor::ActorOwn<PackageWriter>(), seqno,
-                                                      shard_prefix, path, idx, version));
+                                                      shard_or_extra, path, idx, version));
     return;
   }
   auto pack = std::make_shared<Package>(R.move_as_ok());
@@ -1084,7 +1202,7 @@ void ArchiveSlice::add_package(td::uint32 seqno, ShardIdFull shard_prefix, td::u
   auto writer = td::actor::create_actor<PackageWriter>(PSTRING() << "writer." << td::PathView(path).file_name(), pack,
                                                        async_mode_, statistics_.pack_statistics);
   packages_.push_back(
-      std::make_unique<PackageInfo>(std::move(pack), std::move(writer), seqno, shard_prefix, path, idx, version));
+      std::make_unique<PackageInfo>(std::move(pack), std::move(writer), seqno, shard_or_extra, path, idx, version));
 }
 
 namespace {
@@ -1165,18 +1283,21 @@ void ArchiveSlice::delete_handle(ConstBlockHandle handle) {
   delete_file(fileref::Proof{handle->id()});
   delete_file(fileref::ProofLink{handle->id()});
   delete_file(fileref::Block{handle->id()});
+  delete_file(fileref::BlockHashes{handle->id()});
   kv_->erase(get_db_key_block_info(handle->id()));
 }
 
 void ArchiveSlice::move_file(FileReference ref_id, Package *old_pack, Package *pack) {
   LOG(DEBUG) << "moving " << ref_id.filename_short();
   std::string value;
-  auto R = kv_->get(ref_id.hash().to_hex(), value);
-  R.ensure();
-  if (R.move_as_ok() == td::KeyValue::GetStatus::NotFound) {
+  auto status = kv_->get(ref_id.hash().to_hex(), value).ensure().move_as_ok();
+  if (status == td::KeyValue::GetStatus::NotFound) {
     return;
   }
-  auto offset = td::to_integer<td::uint64>(value);
+  if (value.starts_with("extra.")) {
+    return;
+  }
+  auto offset = td::to_integer_safe<td::uint64>(value).ensure().move_as_ok();
   auto V = old_pack->read(offset);
   V.ensure();
   auto data = std::move(V.move_as_ok().second);
@@ -1188,6 +1309,7 @@ void ArchiveSlice::move_handle(ConstBlockHandle handle, Package *old_pack, Packa
   move_file(fileref::Proof{handle->id()}, old_pack, pack);
   move_file(fileref::ProofLink{handle->id()}, old_pack, pack);
   move_file(fileref::Block{handle->id()}, old_pack, pack);
+  move_file(fileref::BlockHashes{handle->id()}, old_pack, pack);
 }
 
 bool ArchiveSlice::truncate_block(BlockSeqno masterchain_seqno, BlockIdExt block_id, td::uint32 cutoff_seqno,
@@ -1277,8 +1399,8 @@ void ArchiveSlice::truncate(BlockSeqno masterchain_seqno, ConstBlockHandle handl
     return;
   }
 
-  std::map<ShardIdFull, PackageInfo *> old_packages;
-  std::map<ShardIdFull, std::shared_ptr<Package>> new_packages;
+  std::map<std::optional<ShardIdFull>, PackageInfo *> old_packages;
+  std::map<std::optional<ShardIdFull>, std::shared_ptr<Package>> new_packages;
 
   std::string value;
   auto status_key = create_serialize_tl_object<ton_api::db_lt_status_key>();
@@ -1307,15 +1429,16 @@ void ArchiveSlice::truncate(BlockSeqno masterchain_seqno, ConstBlockHandle handl
     }
     auto package = package_r.move_as_ok();
     CHECK(package);
-    if (!old_packages.count(package->shard_prefix)) {
-      old_packages[package->shard_prefix] = package;
+    CHECK(!package->is_extra());
+    if (!old_packages.contains(package->shard_or_extra)) {
+      old_packages[package->shard_or_extra] = package;
       auto new_package_r = Package::open(package->path + ".new", false, true);
       new_package_r.ensure();
       auto new_package = std::make_shared<Package>(new_package_r.move_as_ok());
       new_package->truncate(0).ensure();
-      new_packages[package->shard_prefix] = std::move(new_package);
+      new_packages[package->shard_or_extra] = std::move(new_package);
     }
-    truncate_shard(masterchain_seqno, shard, package->seqno, new_packages[package->shard_prefix].get());
+    truncate_shard(masterchain_seqno, shard, package->seqno, new_packages[package->shard_or_extra].get());
   }
 
   for (auto &[shard_prefix, package] : old_packages) {
@@ -1348,9 +1471,9 @@ void ArchiveSlice::truncate(BlockSeqno masterchain_seqno, ConstBlockHandle handl
       kv_->set(PSTRING() << "status." << i, td::to_string(package.package->size())).ensure();
       kv_->set(PSTRING() << "version." << i, td::to_string(package.version)).ensure();
       if (shard_separated_) {
-        kv_->set(PSTRING() << "info." << i, package_info_to_str(package.seqno, package.shard_prefix)).ensure();
+        kv_->set(PSTRING() << "info." << i, package_info_to_str(package.seqno, package.shard_or_extra)).ensure();
       }
-      id_to_package_[{package.seqno, package.shard_prefix}] = i;
+      id_to_package_[{package.seqno, package.shard_or_extra}] = i;
     }
     for (size_t i = new_packages_info.size(); i < packages_.size(); i++) {
       kv_->erase(PSTRING() << "status." << i);

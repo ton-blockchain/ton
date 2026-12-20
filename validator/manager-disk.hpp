@@ -89,7 +89,7 @@ class ValidatorManagerImpl : public ValidatorManager {
                                 td::Promise<td::Unit> promise) override {
     UNREACHABLE();
   }
-  void got_next_masterchain_block(ReceivedBlock block, td::Promise<BlockHandle> promise) override;
+  void got_next_masterchain_block(Ref<BlockData> block, td::Promise<BlockHandle> promise) override;
   //void create_validate_block(BlockId block, td::BufferSlice data, td::Promise<Block> promise) = 0;
   void sync_complete(td::Promise<td::Unit> promise) override;
   void wait_liteserver_ready(td::Promise<td::Unit> promise) override {

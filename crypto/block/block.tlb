@@ -473,7 +473,7 @@ block_info#9bc7a987 version:uint32
   after_split:(## 1)
   want_split:Bool want_merge:Bool
   key_block:Bool vert_seqno_incr:(## 1)
-  flags:(## 8) { flags <= 1 }
+  flags:(## 8) { flags <= 3 }
   seq_no:# vert_seq_no:# { vert_seq_no >= vert_seqno_incr }
   { prev_seq_no:# } { ~prev_seq_no + 1 = seq_no }
   shard:ShardIdent gen_utime:uint32

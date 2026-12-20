@@ -23,6 +23,7 @@
 #include "vm/boc-compression.h"
 #include "vm/boc.h"
 
+#include "checksum.h"
 #include "full-node-serializer.hpp"
 #include "full-node.h"
 
@@ -46,16 +47,18 @@ td::Result<td::BufferSlice> serialize_block_full(const BlockIdExt& id, td::Slice
 }
 
 static td::Status deserialize_block_full(ton_api::tonNode_dataFull& f, BlockIdExt& id, td::BufferSlice& proof,
-                                         td::BufferSlice& data, bool& is_proof_link) {
+                                         block::BlockDataWithHashes& data, bool& is_proof_link) {
   id = create_block_id(f.id_);
   proof = std::move(f.proof_);
-  data = std::move(f.block_);
+  data.data = std::move(f.block_);
+  data.boc_hashes = {};  // Will be calculated later if needed (in create_block)
   is_proof_link = f.is_link_;
   return td::Status::OK();
 }
 
 static td::Status deserialize_block_full(ton_api::tonNode_dataFullCompressed& f, BlockIdExt& id, td::BufferSlice& proof,
-                                         td::BufferSlice& data, bool& is_proof_link, int max_decompressed_size) {
+                                         block::BlockDataWithHashes& data, bool& is_proof_link,
+                                         int max_decompressed_size) {
   id = create_block_id(f.id_);
 
   TRY_RESULT(decompressed, td::lz4_decompress(f.compressed_, max_decompressed_size));
@@ -64,15 +67,15 @@ static td::Status deserialize_block_full(ton_api::tonNode_dataFullCompressed& f,
     return td::Status::Error("expected 2 roots in boc");
   }
   TRY_RESULT_ASSIGN(proof, vm::std_boc_serialize(roots[0], 0));
-  TRY_RESULT_ASSIGN(data, vm::std_boc_serialize(roots[1], 31));
+  TRY_RESULT_ASSIGN(data, block::serialize_block_with_hashes(roots[1]));
   VLOG(full_node, DEBUG) << "Decompressing block full: " << f.compressed_.size() << " -> "
-                         << data.size() + proof.size();
+                         << data.data.size() + proof.size();
   is_proof_link = f.is_link_;
   return td::Status::OK();
 }
 
 static td::Status deserialize_block_full(ton_api::tonNode_dataFullCompressedV2& f, BlockIdExt& id,
-                                         td::BufferSlice& proof, td::BufferSlice& data, bool& is_proof_link,
+                                         td::BufferSlice& proof, block::BlockDataWithHashes& data, bool& is_proof_link,
                                          int max_decompressed_size) {
   id = create_block_id(f.id_);
 
@@ -83,16 +86,17 @@ static td::Status deserialize_block_full(ton_api::tonNode_dataFullCompressedV2& 
   if (roots[0]->get_level() > 0) {
     return td::Status::Error("expected nonzero level root");
   }
-  TRY_RESULT_ASSIGN(data, vm::std_boc_serialize(roots[0], 31));
+  TRY_RESULT_ASSIGN(data, block::serialize_block_with_hashes(roots[0]));
   proof = std::move(f.proof_);
   VLOG(full_node, DEBUG) << "Decompressing block full V2: " << f.block_compressed_.size() + f.proof_.size() << " -> "
-                         << data.size() + proof.size();
+                         << data.data.size() + proof.size();
   is_proof_link = f.is_link_;
   return td::Status::OK();
 }
 
 td::Status deserialize_block_full(ton_api::tonNode_DataFull& obj, BlockIdExt& id, td::BufferSlice& proof,
-                                  td::BufferSlice& data, bool& is_proof_link, int max_decompressed_data_size) {
+                                  block::BlockDataWithHashes& data, bool& is_proof_link,
+                                  int max_decompressed_data_size) {
   td::Status S;
   ton_api::downcast_call(
       obj, td::overloaded(
@@ -104,7 +108,15 @@ td::Status deserialize_block_full(ton_api::tonNode_DataFull& obj, BlockIdExt& id
                  S = deserialize_block_full(f, id, proof, data, is_proof_link, max_decompressed_data_size);
                },
                [&](auto&) { S = td::Status::Error("unknown data type"); }));
-  return S;
+  TRY_STATUS(std::move(S));
+  if (data.data.size() > FullNode::max_block_size()) {
+    return td::Status::Error(PSTRING() << "block size too big (" << data.data.size() << " > "
+                                       << FullNode::max_block_size());
+  }
+  if (td::sha256_bits256(data.data.as_slice()) != id.file_hash) {
+    return td::Status::Error("block file hash mismatch");
+  }
+  return td::Status::OK();
 }
 
 td::Result<td::BufferSlice> serialize_block_candidate_broadcast(BlockIdExt block_id, CatchainSeqno cc_seqno,
@@ -121,22 +133,24 @@ td::Result<td::BufferSlice> serialize_block_candidate_broadcast(BlockIdExt block
 
 static td::Status deserialize_block_candidate_broadcast(ton_api::tonNode_newBlockCandidateBroadcastCompressed& obj,
                                                         BlockIdExt& block_id, CatchainSeqno& cc_seqno,
-                                                        td::uint32& validator_set_hash, td::BufferSlice& data,
+                                                        td::uint32& validator_set_hash,
+                                                        block::BlockDataWithHashes& data,
                                                         int max_decompressed_data_size) {
   block_id = create_block_id(obj.id_);
   cc_seqno = obj.catchain_seqno_;
   validator_set_hash = obj.validator_set_hash_;
   TRY_RESULT(decompressed, td::lz4_decompress(obj.compressed_, max_decompressed_data_size));
   TRY_RESULT(root, vm::std_boc_deserialize(decompressed));
-  TRY_RESULT_ASSIGN(data, vm::std_boc_serialize(root, 31));
+  TRY_RESULT_ASSIGN(data, block::serialize_block_with_hashes(root));
   VLOG(full_node, DEBUG) << "Decompressing block candidate broadcast: " << obj.compressed_.size() << " -> "
-                         << data.size();
+                         << data.data.size();
   return td::Status::OK();
 }
 
 static td::Status deserialize_block_candidate_broadcast(ton_api::tonNode_newBlockCandidateBroadcastCompressedV2& obj,
                                                         BlockIdExt& block_id, CatchainSeqno& cc_seqno,
-                                                        td::uint32& validator_set_hash, td::BufferSlice& data,
+                                                        td::uint32& validator_set_hash,
+                                                        block::BlockDataWithHashes& data,
                                                         int max_decompressed_data_size) {
   block_id = create_block_id(obj.id_);
   cc_seqno = obj.catchain_seqno_;
@@ -149,15 +163,15 @@ static td::Status deserialize_block_candidate_broadcast(ton_api::tonNode_newBloc
     return td::Status::Error("expected nonzero level root");
   }
   auto root = std::move(roots[0]);
-  TRY_RESULT_ASSIGN(data, vm::std_boc_serialize(root, 31));
+  TRY_RESULT_ASSIGN(data, block::serialize_block_with_hashes(root));
   VLOG(full_node, DEBUG) << "Decompressing block candidate broadcast V2: " << obj.compressed_.size() << " -> "
-                         << data.size();
+                         << data.data.size();
   return td::Status::OK();
 }
 
 td::Status deserialize_block_candidate_broadcast(ton_api::tonNode_Broadcast& obj, BlockIdExt& block_id,
                                                  CatchainSeqno& cc_seqno, td::uint32& validator_set_hash,
-                                                 td::BufferSlice& data, int max_decompressed_data_size) {
+                                                 block::BlockDataWithHashes& data, int max_decompressed_data_size) {
   td::Status S;
   ton_api::downcast_call(obj, td::overloaded(
                                   [&](ton_api::tonNode_newBlockCandidateBroadcastCompressed& f) {
@@ -169,7 +183,15 @@ td::Status deserialize_block_candidate_broadcast(ton_api::tonNode_Broadcast& obj
                                                                               data, max_decompressed_data_size);
                                   },
                                   [&](auto&) { S = td::Status::Error("unknown data type"); }));
-  return S;
+  TRY_STATUS(std::move(S));
+  if (data.data.size() > FullNode::max_block_size()) {
+    return td::Status::Error(PSTRING() << "block size too big (" << data.data.size() << " > "
+                                       << FullNode::max_block_size());
+  }
+  if (td::sha256_bits256(data.data.as_slice()) != block_id.file_hash) {
+    return td::Status::Error("block file hash mismatch");
+  }
+  return td::Status::OK();
 }
 
 }  // namespace ton::validator::fullnode

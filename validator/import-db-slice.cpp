@@ -114,8 +114,7 @@ td::Status ArchiveImporter::process_package(std::string path, bool with_masterch
   td::Status package_status = package->iterate([&](std::string filename, td::BufferSlice, td::uint64 offset) -> bool {
     auto F = FileReference::create(filename);
     if (F.is_error()) {
-      S = F.move_as_error();
-      return false;
+      return true;
     }
     auto f = F.move_as_ok();
 

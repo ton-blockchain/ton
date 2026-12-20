@@ -269,6 +269,28 @@ std::string BlockInfoShort::filename_short() const {
   return PSTRING() << "info_" << block_id.workchain << "_" << s << "_" << block_id.seqno << "_" << hash().to_hex();
 }
 
+BlockHashesShort BlockHashes::shortref() const {
+  return BlockHashesShort{block_id.id, hash()};
+}
+
+std::string BlockHashes::filename() const {
+  return PSTRING() << "blockhashes_" << block_id;
+}
+
+std::string BlockHashes::filename_short() const {
+  char s[33];
+  snprintf(s, sizeof(s), "%llx", static_cast<long long>(block_id.id.shard));
+  return PSTRING() << "blockhashes_" << block_id.id.workchain << "_" << s << "_" << block_id.id.seqno << "_"
+                   << hash().to_hex();
+}
+
+std::string BlockHashesShort::filename_short() const {
+  char s[33];
+  snprintf(s, sizeof(s), "%llx", static_cast<long long>(block_id.shard));
+  return PSTRING() << "blockhashes_" << block_id.workchain << "_" << s << "_" << block_id.seqno << "_"
+                   << hash().to_hex();
+}
+
 }  // namespace fileref
 
 FileReferenceShort FileReference::shortref() const {
@@ -417,6 +439,14 @@ td::Result<FileReference> FileReference::create(std::string filename) {
     } else {
       return td::Status::Error(ErrorCode::protoviolation, "too big file name");
     }
+  } else if (token == "blockhashes") {
+    std::getline(ss, token, '_');
+    TRY_RESULT(block_id, BlockIdExt::from_str(token));
+    if (ss.eof()) {
+      return fileref::BlockHashes{block_id};
+    } else {
+      return td::Status::Error(ErrorCode::protoviolation, "too big file name");
+    }
   } else {
     return td::Status::Error(ErrorCode::protoviolation, PSTRING() << "unknown prefix '" << token << "'");
   }
@@ -530,6 +560,14 @@ td::Result<FileReferenceShort> FileReferenceShort::create(std::string filename) 
     TRY_RESULT(vhash, get_token_hash(ss));
     if (ss.eof()) {
       return fileref::BlockInfoShort{block_id, vhash};
+    } else {
+      return td::Status::Error(ErrorCode::protoviolation, "too big file name");
+    }
+  } else if (token == "blockhashes") {
+    TRY_RESULT(block_id, get_block_id(ss));
+    TRY_RESULT(vhash, get_token_hash(ss));
+    if (ss.eof()) {
+      return fileref::BlockHashesShort{block_id, vhash};
     } else {
       return td::Status::Error(ErrorCode::protoviolation, "too big file name");
     }

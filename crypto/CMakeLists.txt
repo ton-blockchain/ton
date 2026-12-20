@@ -264,6 +264,7 @@ set(TONDB_TEST_SOURCE
 
 set(CELLS_TEST_SOURCE
   ${CMAKE_CURRENT_SOURCE_DIR}/test/test-cells.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/test-boc.cpp
   PARENT_SCOPE
 )
 

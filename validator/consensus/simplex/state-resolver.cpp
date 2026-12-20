@@ -139,9 +139,7 @@ class StateResolverImpl : public td::actor::SpawnsWith<Bus>, public td::actor::C
 
     auto prev_data_state = co_await resolve_state(candidate->parent_id);
     co_return ResolvedState{
-        .state = prev_data_state.state->apply(
-            std::get<BlockCandidate>(candidate->block),
-            candidate->roots.not_null() ? candidate->roots->block_root : td::Ref<vm::Cell>{}),
+        .state = prev_data_state.state->apply(candidate),
         .gen_utime_exact = gen_utime_exact,
     };
   }
