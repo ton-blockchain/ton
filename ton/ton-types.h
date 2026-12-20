@@ -440,12 +440,14 @@ struct GeneratedCandidate {
   // Zero means an older or synthetic producer did not provide the timestamp.
   double collated_at_monotonic = 0.0;
   td::PersistentTreap<td::Bits256, td::Unit> processed_external_messages = {};
+  td::optional<td::BufferSlice> boc_hashes = {};
 
   GeneratedCandidate clone() const {
     return GeneratedCandidate{
         .candidate = candidate.clone(),
         .collated_at_monotonic = collated_at_monotonic,
         .processed_external_messages = processed_external_messages,
+        .boc_hashes = boc_hashes.clone(),
     };
   }
 };

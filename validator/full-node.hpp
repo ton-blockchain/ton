@@ -93,7 +93,7 @@ class FullNodeImpl : public FullNode {
 
   td::actor::Task<QuerySender> get_query_sender(ShardIdFull shard_id, bool historical = false);
 
-  td::actor::Task<ReceivedBlock> download_block(BlockIdExt id, td::uint32 priority, td::Timestamp timeout);
+  td::actor::Task<block::BlockDataWithHashes> download_block(BlockIdExt id, td::uint32 priority, td::Timestamp timeout);
   td::actor::Task<td::BufferSlice> download_zero_state(BlockIdExt id, td::uint32 priority, td::Timestamp timeout);
   td::actor::Task<td::BufferSlice> download_persistent_state(BlockIdExt id, BlockIdExt masterchain_block_id,
                                                              PersistentStateType type, td::uint32 priority,
@@ -114,7 +114,8 @@ class FullNodeImpl : public FullNode {
   void process_block_finality_broadcast(BlockFinalityBroadcast finality, BroadcastSource source,
                                         bool send_to_custom) override;
   void process_block_candidate_broadcast(BlockIdExt block_id, CatchainSeqno cc_seqno, td::uint32 validator_set_hash,
-                                         td::BufferSlice data, BroadcastSource source, bool send_to_custom) override;
+                                         block::BlockDataWithHashes data, BroadcastSource source,
+                                         bool send_to_custom) override;
   void get_out_msg_queue_query_token(td::Promise<std::unique_ptr<ActionToken>> promise) override;
 
   void set_validator_telemetry_filename(std::string value) override;

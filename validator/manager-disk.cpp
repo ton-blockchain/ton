@@ -60,7 +60,7 @@ void ValidatorManagerImpl::validate_block_proof_link(BlockIdExt block_id, td::Bu
   UNREACHABLE();
 }
 
-void ValidatorManagerImpl::got_next_masterchain_block(ReceivedBlock block, td::Promise<BlockHandle> promise) {
+void ValidatorManagerImpl::got_next_masterchain_block(Ref<BlockData> block, td::Promise<BlockHandle> promise) {
   UNREACHABLE();
 }
 
@@ -957,8 +957,7 @@ td::actor::Task<> ValidatorManagerImpl::start_up_advance_mc() {
     if (!next_handle->is_applied()) {
       break;
     }
-    auto data = co_await td::actor::ask(actor_id(this), &ValidatorManager::get_block_data, next_handle);
-    auto block = CO_TRY(create_block(next_handle->id(), std::move(data)));
+    auto block = co_await td::actor::ask(actor_id(this), &ValidatorManager::get_block_data_from_db, next_handle);
     auto [task, promise] = td::actor::StartedTask<>::make_bridge();
     run_apply_block_query(next_handle->id(), block, next_handle->id(), actor_id(this), td::Timestamp::in(10.0),
                           std::move(promise));

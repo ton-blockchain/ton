@@ -412,7 +412,7 @@ class TestManagerFacade : public ManagerFacade {
                                        .store_ref(merkle_update)
                                        .store_ref(block_extra)
                                        .finalize_novm();
-    td::BufferSlice data = vm::std_boc_serialize(block_root, 31).move_as_ok();
+    td::BufferSlice data = block::serialize_block(block_root).ensure().move_as_ok();
 
     std::vector<td::Ref<vm::Cell>> collated_roots;
     // consensus_extra_data#638eb292 flags:# gen_utime_ms:uint64 = ConsensusExtraData;

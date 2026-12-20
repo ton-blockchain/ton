@@ -241,19 +241,11 @@ void FullNodeShardImpl::process_block_candidate_broadcast(PublicKeyHash src, ton
   BlockIdExt block_id;
   CatchainSeqno cc_seqno;
   td::uint32 validator_set_hash;
-  td::BufferSlice data;
+  block::BlockDataWithHashes data;
   auto S = deserialize_block_candidate_broadcast(query, block_id, cc_seqno, validator_set_hash, data,
                                                  overlay::Overlays::max_fec_broadcast_size());
   if (S.is_error()) {
     VLOG(full_node, WARNING) << "received bad block candidate from " << src << " : " << S;
-    return;
-  }
-  if (data.size() > FullNode::max_block_size()) {
-    VLOG(full_node, WARNING) << "received block candidate with too big size from " << src;
-    return;
-  }
-  if (td::sha256_bits256(data.as_slice()) != block_id.file_hash) {
-    VLOG(full_node, WARNING) << "received block candidate with incorrect file hash from " << src;
     return;
   }
   VLOG(full_node, DEBUG) << "Received newBlockCandidate from " << src << ": " << block_id;

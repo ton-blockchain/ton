@@ -254,7 +254,8 @@ class PrivateOverlayImpl : public td::actor::SpawnsWith<Bus>, public td::actor::
       LOG(WARNING) << "Broadcast receive type=candidate block_id=" << block.id
                    << " overlay=private overlay_id=" << overlay_id_ << " source=" << src
                    << " data_size=" << block.data.size() + block.collated_data.size();
-      td::actor::send_closure(bus.manager, &ManagerFacade::cache_block_candidate, block.clone());
+      td::actor::send_closure(bus.manager, &ManagerFacade::cache_block_candidate, block.id,
+                              candidate->block_data_with_hashes());
     }
 
     owning_bus().publish<CandidateReceived>(std::move(candidate));

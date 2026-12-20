@@ -87,6 +87,14 @@ class optional {
     }
     return {};
   }
+  optional<T> clone() const
+    requires(Cloneable<T>)
+  {
+    if (*this) {
+      return value().clone();
+    }
+    return {};
+  }
 
   template <class... ArgsT>
   void emplace(ArgsT &&...args) {

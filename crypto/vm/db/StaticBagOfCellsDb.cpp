@@ -171,8 +171,9 @@ td::Result<std::shared_ptr<StaticBagOfCellsDb>> StaticBagOfCellsDbBaseline::crea
 //
 class StaticBagOfCellsDbLazyImpl : public StaticBagOfCellsDb {
  public:
-  explicit StaticBagOfCellsDbLazyImpl(td::BlobView data, StaticBagOfCellsDbLazy::Options options)
-      : data_(std::move(data)), options_(std::move(options)) {
+  explicit StaticBagOfCellsDbLazyImpl(td::BlobView data, td::BlobView boc_hashes,
+                                      StaticBagOfCellsDbLazy::Options options)
+      : data_(std::move(data)), boc_hashes_(std::move(boc_hashes)), options_(std::move(options)) {
     get_thread_safe_counter().add(1);
   }
   td::Result<size_t> get_root_count() override {
@@ -201,9 +202,11 @@ class StaticBagOfCellsDbLazyImpl : public StaticBagOfCellsDb {
  private:
   std::atomic<bool> should_cache_cells_{true};
   td::BlobView data_;
+  td::BlobView boc_hashes_;
   StaticBagOfCellsDbLazy::Options options_;
   bool has_info_{false};
   BagOfCells::Info info_;
+  td::uint32 boc_hashes_offset_bytes_ = 0;
 
   std::mutex index_i_mutex_;
   std::mutex index_mutex_;
@@ -360,6 +363,19 @@ class StaticBagOfCellsDbLazyImpl : public StaticBagOfCellsDb {
                                  << ", found " << td::format::as_hex(crc_stored));
       }
     }
+    if (boc_hashes_) {
+      TRY_BOOL_MSG(boc_hashes_.size() >= 9, "boc_hashes size is too small (1)");
+      unsigned char buf[9];
+      TRY_RESULT(hashes_header, boc_hashes_.view(td::MutableSlice(buf, 9), 0))
+      TRY_BOOL_MSG(info_.read_int(hashes_header.ubegin(), 4) == BagOfCells::boc_hashes_tag,
+                   "boc_hashes has invalid tag");
+      TRY_BOOL_MSG(info_.read_int(hashes_header.ubegin() + 4, 4) == (td::uint32)info_.cell_count,
+                   "boc_hashes has invalid cell count");
+      boc_hashes_offset_bytes_ = (td::uint32)info_.read_int(hashes_header.ubegin() + 8, 1);
+      TRY_BOOL_MSG(0 < boc_hashes_offset_bytes_ && boc_hashes_offset_bytes_ <= 4, "boc_hashes has invalid off_bytes");
+      TRY_BOOL_MSG(boc_hashes_.size() >= 9 + boc_hashes_offset_bytes_ * ((td::uint64)info_.cell_count + 1),
+                   "boc_hashes size is too small (2)");
+    }
     has_info_ = true;
     return td::Status::OK();
   }
@@ -486,9 +502,27 @@ class StaticBagOfCellsDbLazyImpl : public StaticBagOfCellsDb {
     TRY_STATUS(cell_info.init(cell_slice, info_.ref_byte_size));
     if (cell_info.with_hashes) {
       deserialize_cell_hash_cnt_.add(1);
-      int n = cell_info.level_mask.get_hashes_count();
-      return create_ext_cell(cell_info.level_mask, cell_slice.substr(cell_info.hashes_offset, n * Cell::hash_bytes),
-                             cell_slice.substr(cell_info.depth_offset, n * Cell::depth_bytes), idx);
+      td::uint32 hashes_count = cell_info.level_mask.get_hashes_count();
+      return create_ext_cell(cell_info.level_mask,
+                             cell_slice.substr(cell_info.hashes_offset, hashes_count * Cell::hash_bytes),
+                             cell_slice.substr(cell_info.depth_offset, hashes_count * Cell::depth_bytes), idx);
+    }
+    if (boc_hashes_) {
+      unsigned char buf[(Cell::max_level + 1) * (Cell::hash_bytes + Cell::depth_bytes)];
+      TRY_RESULT(offsets, boc_hashes_.view(td::MutableSlice(buf, boc_hashes_offset_bytes_ * 2),
+                                           9 + boc_hashes_offset_bytes_ * idx))
+      auto offset1 = info_.read_int(offsets.ubegin(), boc_hashes_offset_bytes_);
+      auto offset2 = info_.read_int(offsets.ubegin() + boc_hashes_offset_bytes_, boc_hashes_offset_bytes_);
+      if (offset1 != offset2) {
+        td::uint32 hashes_count = cell_info.level_mask.get_hashes_count();
+        TRY_BOOL_MSG(offset1 + hashes_count == offset2, "invalid offsets in boc_hashes");
+        TRY_RESULT(data, boc_hashes_.view(td::MutableSlice(buf, (Cell::hash_bytes + Cell::depth_bytes) * hashes_count),
+                                          9 + boc_hashes_offset_bytes_ * (info_.cell_count + 1ull) +
+                                              offset1 * (Cell::hash_bytes + Cell::depth_bytes)));
+        deserialize_cell_hash_cnt_.add(1);
+        return create_ext_cell(cell_info.level_mask, data.substr(0, hashes_count * Cell::hash_bytes),
+                               data.substr(hashes_count * Cell::hash_bytes), idx);
+      }
     }
     TRY_RESULT(data_cell, deserialize_data_cell(idx, cell_slice, cell_info, should_cache));
     return std::move(data_cell);
@@ -499,16 +533,24 @@ class StaticBagOfCellsDbLazyImpl : public StaticBagOfCellsDb {
 };
 
 td::Result<std::shared_ptr<StaticBagOfCellsDb>> StaticBagOfCellsDbLazy::create(td::BlobView data, Options options) {
-  return std::make_shared<StaticBagOfCellsDbLazyImpl>(std::move(data), std::move(options));
+  return std::make_shared<StaticBagOfCellsDbLazyImpl>(std::move(data), td::BlobView{}, std::move(options));
 }
 
 td::Result<std::shared_ptr<StaticBagOfCellsDb>> StaticBagOfCellsDbLazy::create(td::BufferSlice data, Options options) {
-  return std::make_shared<StaticBagOfCellsDbLazyImpl>(td::BufferSliceBlobView::create(std::move(data)),
+  return std::make_shared<StaticBagOfCellsDbLazyImpl>(td::BufferSliceBlobView::create(std::move(data)), td::BlobView{},
                                                       std::move(options));
 }
 
 td::Result<std::shared_ptr<StaticBagOfCellsDb>> StaticBagOfCellsDbLazy::create(std::string data, Options options) {
   return create(td::BufferSliceBlobView::create(td::BufferSlice(data)), std::move(options));
+}
+
+td::Result<std::shared_ptr<StaticBagOfCellsDb>> StaticBagOfCellsDbLazy::create(td::BufferSlice data,
+                                                                               td::optional<td::BufferSlice> boc_hashes,
+                                                                               Options options) {
+  return std::make_shared<StaticBagOfCellsDbLazyImpl>(
+      td::BufferSliceBlobView::create(std::move(data)),
+      boc_hashes ? td::BufferSliceBlobView::create(std::move(boc_hashes.value())) : td::BlobView{}, std::move(options));
 }
 
 }  // namespace vm

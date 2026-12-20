@@ -899,6 +899,7 @@ bool Collator::unpack_last_mc_state() {
   full_collated_data_ = config_->has_capability(capFullCollatedData) || params_.collator_opts->force_full_collated_data;
   LOG(DEBUG) << "full_collated_data is " << full_collated_data_;
   compact_merkle_update_ = global_version_ >= 19;
+  serialize_mode_23_ = (global_version_ >= 19);
   shard_conf_ = std::make_unique<block::ShardConfig>(*config_);
   prev_key_block_exists_ = config_->get_last_key_block(prev_key_block_, prev_key_block_lt_);
   if (prev_key_block_exists_) {
@@ -6195,7 +6196,9 @@ bool Collator::create_block_info(Ref<vm::Cell>& block_info) {
          && cb.store_bool_bool(want_merge_)                         // want_merge:Bool
          && cb.store_bool_bool(is_key_block_)                       // key_block:Bool
          && cb.store_bool_bool(params_.is_hardfork)                 // vert_seqno_incr:(## 1)
-         && cb.store_long_bool((int)report_version_, 8)             // flags:(## 8)
+         && cb.store_long_bool(0, 6)                                // flags:(## 8)
+         && cb.store_bool_bool(serialize_mode_23_)                  //   flags.1 : serialize_mode_23
+         && cb.store_bool_bool(report_version_)                     //   flags.0 : has_gen_software
          && cb.store_long_bool(new_block_seqno, 32)                 // seq_no:#
          && cb.store_long_bool(vert_seqno_, 32)                     // vert_seq_no:#
          && block::ShardId{shard_}.serialize(cb)                    // shard:ShardIdent
@@ -6659,18 +6662,13 @@ bool Collator::create_block_candidate() {
   auto consensus_config = config_->get_new_consensus_config(workchain());
   // 1. serialize block
   LOG(INFO) << "serializing new Block";
-  vm::BagOfCells boc;
-  boc.set_root(new_block);
-  auto res = boc.import_cells();
-  if (res.is_error()) {
-    return fatal_error(res.move_as_error());
-  }
-  auto blk_res = boc.serialize_to_slice(31);
+  auto blk_res = block::serialize_block_with_hashes(new_block);
   if (blk_res.is_error()) {
     LOG(ERROR) << "cannot serialize block";
     return fatal_error(blk_res.move_as_error());
   }
-  auto blk_slice = blk_res.move_as_ok();
+  auto blk_slice = std::move(blk_res.ok_ref().data);
+  block_boc_hashes_ = std::move(blk_res.ok_ref().boc_hashes);
   // 2. serialize collated data
   td::BufferSlice cdata_slice;
   if (collated_roots_.empty()) {
@@ -6678,7 +6676,7 @@ bool Collator::create_block_candidate() {
   } else {
     vm::BagOfCells boc_collated;
     boc_collated.set_roots(collated_roots_);
-    res = boc_collated.import_cells();
+    auto res = boc_collated.import_cells();
     if (res.is_error()) {
       return fatal_error(res.move_as_error());
     }
@@ -6746,6 +6744,7 @@ void Collator::return_block_candidate() {
       .candidate = block_candidate->clone(),
       .collated_at_monotonic = td::Timestamp::now().at(),
       .processed_external_messages = processed_external_messages_,
+      .boc_hashes = block_boc_hashes_.clone(),
   });
   busy_ = false;
   stop();

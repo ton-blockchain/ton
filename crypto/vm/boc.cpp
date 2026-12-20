@@ -638,6 +638,52 @@ td::Status BagOfCells::serialize_to_file(td::FileFd& fd, int mode) {
   return td::Status::OK();
 }
 
+td::Result<td::BufferSlice> BagOfCells::serialize_boc_hashes() {
+  td::uint32 off_bytes = 1;
+  while (int_hashes >= (1LL << (off_bytes * 8))) {
+    ++off_bytes;
+  }
+
+  td::uint64 size =
+      9 + ((td::uint64)cell_count + 1) * off_bytes + (td::uint64)int_hashes * (Cell::hash_bytes + Cell::depth_bytes);
+  td::BufferSlice buffer(size);
+  boc_writers::BufferWriter writer{buffer.as_slice().ubegin(), buffer.as_slice().uend()};
+  writer.store_uint(boc_hashes_tag, 4);
+  writer.store_uint(cell_count, 4);
+  writer.store_uint(off_bytes, 1);
+
+  writer.store_uint(0, off_bytes);
+  td::uint32 hashes_count = 0;
+  for (int i = 0; i < cell_count; ++i) {
+    const auto& info = cell_list_[cell_count - 1 - i];
+    bool with_hash = !info.wt;
+    if (with_hash) {
+      hashes_count += info.hcnt;
+    }
+    writer.store_uint(hashes_count, off_bytes);
+  }
+  for (int i = 0; i < cell_count; ++i) {
+    const auto& info = cell_list_[cell_count - 1 - i];
+    bool with_hash = !info.wt;
+    if (with_hash) {
+      const auto& cell = info.dc_ref;
+      td::uint32 level = cell->get_level();
+      for (td::uint32 i = 0; i <= level; i++) {
+        if (cell->get_level_mask().is_significant(i)) {
+          writer.store_bytes(cell->get_hash(i).as_slice());
+        }
+      }
+      for (td::uint32 i = 0; i <= level; i++) {
+        if (cell->get_level_mask().is_significant(i)) {
+          writer.store_uint(cell->get_depth(i), Cell::depth_bytes);
+        }
+      }
+    }
+  }
+  CHECK(writer.empty());
+  return buffer;
+}
+
 unsigned long long BagOfCells::Info::read_int(const unsigned char* ptr, unsigned bytes) const {
   unsigned long long res = 0;
   while (bytes > 0) {

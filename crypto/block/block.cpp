@@ -2647,4 +2647,70 @@ bool MsgMetadata::operator!=(const MsgMetadata& other) const {
   return !(*this == other);
 }
 
+td::Result<td::BufferSlice> serialize_block(td::Ref<vm::Cell> root) {
+  TRY_RESULT(mode_23, is_new_block_serialization_mode(root));
+  return vm::std_boc_serialize(root, mode_23 ? 23 : 31);
+}
+
+td::Result<BlockDataWithHashes> serialize_block_with_hashes(td::Ref<vm::Cell> root) {
+  TRY_RESULT(mode_23, is_new_block_serialization_mode(root));
+  vm::BagOfCells boc;
+  boc.add_root(root);
+  TRY_STATUS(boc.import_cells());
+  BlockDataWithHashes result;
+  TRY_RESULT_ASSIGN(result.data, boc.serialize_to_slice(mode_23 ? 23 : 31));
+  if (mode_23) {
+    TRY_RESULT_ASSIGN(result.boc_hashes, boc.serialize_boc_hashes());
+  }
+  return std::move(result);
+}
+
+td::Result<td::BufferSlice> serialize_block_boc_hashes(td::Ref<vm::Cell> root) {
+  vm::BagOfCells boc;
+  boc.add_root(root);
+  TRY_STATUS(boc.import_cells());
+  return boc.serialize_boc_hashes();
+}
+
+td::Result<bool> is_new_block_serialization_mode(td::Ref<vm::Cell> root) {
+  gen::Block::Record block;
+  gen::BlockInfo::Record info;
+  TRY_BOOL_MSG(gen::unpack_cell(root, block) && gen::unpack_cell(block.info, info), "failed to unpack block");
+  return info.flags & 2;
+}
+
+td::Result<bool> is_new_block_serialization_mode(td::Slice data) {
+  // Try to parse Block and BlockInfo directly from serialized data and get flag
+  vm::BagOfCells::Info header;
+  TRY_BOOL_MSG(header.parse_serialized_header(data) > 0, "failed to parse boc header");
+  TRY_BOOL_MSG(header.total_size == data.size() && header.root_count == 1 && header.has_cache_bits, "bad boc header");
+  auto cells = data.substr(header.data_offset, header.data_size);
+
+  // block#11ef55aa global_id:int32
+  //   info:^BlockInfo value_flow:^ValueFlow
+  //   state_update:^Cell extra:^BlockExtra = Block;
+  vm::CellSerializationInfo root;
+  TRY_STATUS(root.init(cells, header.ref_byte_size));
+  TRY_BOOL_MSG(root.refs_cnt == 4, "wrong number of refs in root");
+  auto idx = header.read_ref(cells.ubegin() + root.refs_offset);
+  TRY_BOOL_MSG(idx > 0 && idx < static_cast<unsigned>(header.cell_count), "bad BlockInfo cell idx");
+
+  auto offset = header.read_offset(data.ubegin() + header.index_offset + (idx - 1) * header.offset_byte_size) >> 1;
+  TRY_BOOL_MSG(offset < cells.size(), "bad BlockInfo cell offset");
+  auto info_cell = cells.substr(offset);
+
+  // block_info#9bc7a987 version:uint32
+  //   not_master:(## 1)
+  //   after_merge:(## 1) before_split:(## 1)
+  //   after_split:(## 1)
+  //   want_split:Bool want_merge:Bool
+  //   key_block:Bool vert_seqno_incr:(## 1)
+  //   flags:(## 8)
+  //   ... = BlockInfo;
+  vm::CellSerializationInfo info;
+  TRY_STATUS(info.init(info_cell, header.ref_byte_size));
+  TRY_BOOL_MSG(info.data_len >= 10, "bad BlockInfo cell");
+  return (info_cell.ubegin()[info.data_offset + 9] & 2) != 0;
+}
+
 }  // namespace block

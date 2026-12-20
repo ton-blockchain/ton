@@ -54,7 +54,7 @@ void ValidateBroadcast::start_up() {
                          << " last_key_block_seqno=" << last_known_masterchain_block_handle_->id().seqno();
   alarm_timestamp() = timeout_;
 
-  auto hash = sha256_bits256(broadcast_.data.as_slice());
+  auto hash = sha256_bits256(broadcast_.block->data().as_slice());
   if (hash != broadcast_.block_id.file_hash) {
     abort_query(td::Status::Error(ErrorCode::protoviolation, "filehash mismatch"));
     return;
@@ -262,13 +262,7 @@ void ValidateBroadcast::checked_signatures() {
 void ValidateBroadcast::got_block_handle(BlockHandle handle) {
   VLOG(validator, DEBUG) << "got_block_handle " << handle->id().id;
   handle_ = std::move(handle);
-
-  auto dataR = create_block(broadcast_.block_id, broadcast_.data.clone());
-  if (dataR.is_error()) {
-    abort_query(dataR.move_as_error_prefix("bad block data: "));
-    return;
-  }
-  data_ = dataR.move_as_ok();
+  data_ = broadcast_.block;
 
   if (handle_->received()) {
     written_block_data();

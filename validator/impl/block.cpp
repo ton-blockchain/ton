@@ -24,11 +24,20 @@ namespace validator {
 
 using td::Ref;
 
-BlockQ::BlockQ(const BlockQ& other) : data_(other.data_.clone()), id_(other.id_), root_(other.root_), boc_(other.boc_) {
+BlockQ::BlockQ(const BlockQ& other)
+    : data_(other.data_.clone())
+    , boc_hashes_(other.boc_hashes_.clone())
+    , id_(other.id_)
+    , root_(other.root_)
+    , boc_(other.boc_) {
 }
 
 BlockQ::BlockQ(BlockIdExt id, td::BufferSlice data, td::Ref<vm::Cell> root)
     : data_(std::move(data)), id_(id), root_(std::move(root)) {
+}
+
+BlockQ::BlockQ(BlockIdExt id, block::BlockDataWithHashes data, td::Ref<vm::Cell> root)
+    : data_(std::move(data.data)), boc_hashes_(std::move(data.boc_hashes)), id_(id), root_(std::move(root)) {
 }
 
 BlockQ::~BlockQ() {
@@ -38,26 +47,26 @@ td::Status BlockQ::init() {
   if (data_.is_null()) {
     return td::Status::Error(-668, "cannot initialize a block from an empty BufferSlice");
   }
+  if (!boc_hashes_) {
+    TRY_RESULT_PREFIX(is_new_serialization_mode, block::is_new_block_serialization_mode(data_.as_slice()),
+                      "check serialization mode: ");
+    if (is_new_serialization_mode) {
+      Ref<vm::Cell> root = root_;
+      if (root.is_null()) {
+        TRY_RESULT_ASSIGN(root, vm::std_boc_deserialize(data_));
+      }
+      TRY_RESULT_ASSIGN(boc_hashes_, block::serialize_block_boc_hashes(root));
+    }
+  }
   if (root_.is_null()) {
     vm::StaticBagOfCellsDbLazy::Options options;
     options.check_crc32c = true;
-    auto res = vm::StaticBagOfCellsDbLazy::create(td::BufferSliceBlobView::create(data_.clone()), options);
-    if (res.is_error()) {
-      return res.move_as_error();
-    }
-    boc_ = res.move_as_ok();
-    auto rc = boc_->get_root_count();
-    if (rc.is_error()) {
-      return rc.move_as_error();
-    }
-    if (rc.move_as_ok() != 1) {
+    TRY_RESULT_ASSIGN(boc_, vm::StaticBagOfCellsDbLazy::create(data_.clone(), boc_hashes_.clone(), options));
+    TRY_RESULT(rc, boc_->get_root_count());
+    if (rc != 1) {
       return td::Status::Error(-668, "shardchain block BoC is invalid");
     }
-    auto res3 = boc_->get_root_cell(0);
-    if (res3.is_error()) {
-      return res3.move_as_error();
-    }
-    root_ = res3.move_as_ok();
+    TRY_RESULT_ASSIGN(root_, boc_->get_root_cell(0));
     if (root_.is_null()) {
       return td::Status::Error(-668, "cannot extract root cell out of a shardchain block BoC");
     }
@@ -70,12 +79,14 @@ td::Status BlockQ::init() {
 
 td::Result<td::Ref<BlockQ>> BlockQ::create(BlockIdExt id, td::BufferSlice data, td::Ref<vm::Cell> root) {
   td::Ref<BlockQ> res{true, id, std::move(data), std::move(root)};
-  auto err = res.unique_write().init();
-  if (err.is_error()) {
-    return err.move_as_error();
-  } else {
-    return std::move(res);
-  }
+  TRY_STATUS(res.unique_write().init());
+  return std::move(res);
+}
+
+td::Result<td::Ref<BlockQ>> BlockQ::create(BlockIdExt id, block::BlockDataWithHashes data, td::Ref<vm::Cell> root) {
+  td::Ref<BlockQ> res{true, id, std::move(data), std::move(root)};
+  TRY_STATUS(res.unique_write().init());
+  return std::move(res);
 }
 
 }  // namespace validator

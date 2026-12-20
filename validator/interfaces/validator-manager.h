@@ -381,7 +381,7 @@ class ValidatorManager : public ValidatorManagerInterface {
   virtual void on_block_accepted(BlockIdExt block_id) {
   }
 
-  virtual td::actor::Task<ReceivedBlock> send_get_block_request(BlockIdExt id, td::uint32 priority) {
+  virtual td::actor::Task<block::BlockDataWithHashes> send_get_block_request(BlockIdExt id, td::uint32 priority) {
     co_return td::Status::Error("not implemented");
   }
   virtual void send_get_zero_state_request(BlockIdExt id, td::uint32 priority,

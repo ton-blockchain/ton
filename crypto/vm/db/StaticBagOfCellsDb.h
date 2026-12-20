@@ -58,6 +58,10 @@ class StaticBagOfCellsDbLazy {
   static td::Result<std::shared_ptr<StaticBagOfCellsDb>> create(td::BlobView data, Options options = {});
   static td::Result<std::shared_ptr<StaticBagOfCellsDb>> create(td::BufferSlice data, Options options = {});
   static td::Result<std::shared_ptr<StaticBagOfCellsDb>> create(std::string data, Options options = {});
+
+  static td::Result<std::shared_ptr<StaticBagOfCellsDb>> create(td::BufferSlice data,
+                                                                td::optional<td::BufferSlice> boc_hashes,
+                                                                Options options = {});
 };
 
 }  // namespace vm

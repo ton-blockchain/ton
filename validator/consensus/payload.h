@@ -12,14 +12,11 @@
 
 namespace ton::validator::consensus {
 
-namespace tl {
-
-using payload = ton_api::validatorSession_candidate;
-
-}
-
 struct DeserializedPayload {
-  tl_object_ptr<tl::payload> payload;
+  BlockSeqno block_seqno;
+  td::Bits256 root_hash;
+  block::BlockDataWithHashes data;
+  td::BufferSlice collated_data;
   CandidateRootsRef roots;
 };
 

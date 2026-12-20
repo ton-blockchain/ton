@@ -96,14 +96,14 @@ class ManagerFacadeImpl : public ManagerFacade {
     co_return co_await td::actor::ask(manager_, &ValidatorManager::wait_block_data_short, block_id, 0, timeout);
   }
 
-  void cache_block_candidate(BlockCandidate candidate) override {
-    td::actor::send_closure(manager_, &ValidatorManager::add_cached_block_data, candidate.id,
-                            validator_set_->get_catchain_seqno(), candidate.data.clone(),
-                            BroadcastSource::consensus_overlay, [id = candidate.id](td::Result<> R) {
-                              if (R.is_error()) {
-                                VLOG(validator, WARNING) << "Cache block data for " << id << " : " << R.move_as_error();
-                              }
-                            });
+  void cache_block_candidate(BlockIdExt block_id, block::BlockDataWithHashes data) override {
+    td::actor::send_closure(
+        manager_, &ValidatorManager::add_cached_block_data, block_id, validator_set_->get_catchain_seqno(),
+        std::move(data), BroadcastSource::consensus_overlay, [block_id](td::Result<> R) {
+          if (R.is_error()) {
+            VLOG(validator, WARNING) << "Cache block data for " << block_id << " : " << R.move_as_error();
+          }
+        });
   }
 
   void send_block_candidate_broadcast(BlockIdExt id, td::BufferSlice data, int mode) override {

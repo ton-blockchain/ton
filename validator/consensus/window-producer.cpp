@@ -112,12 +112,14 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
 
     CandidateId id;
     std::variant<BlockIdExt, BlockCandidate> block;
+    td::optional<td::BufferSlice> boc_hashes;
     if (generated_candidate.has_value()) {
       CHECK(attempted_collation_target.has_value());
-      td::actor::send_closure(bus.manager, &ManagerFacade::cache_block_candidate,
-                              generated_candidate->candidate.clone());
-      state = state->apply(generated_candidate->candidate);
-      id = CandidateHashData::create_full(generated_candidate->candidate, parent).build_id_with(slot);
+      BlockCandidate& candidate = generated_candidate->candidate;
+      td::actor::send_closure(bus.manager, &ManagerFacade::cache_block_candidate, candidate.id,
+                              block::BlockDataWithHashes{.data = candidate.data.clone(),
+                                                         .boc_hashes = generated_candidate->boc_hashes.clone()});
+      id = CandidateHashData::create_full(candidate, parent).build_id_with(slot);
       double finished_at_monotonic = generated_candidate->collated_at_monotonic;
       if (!std::isfinite(finished_at_monotonic) || finished_at_monotonic <= 0.0) {
         // Synthetic/test ManagerFacade implementations may still return candidates without the
@@ -125,8 +127,9 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
         // epoch; production collators set it before fulfilling the promise.
         finished_at_monotonic = td::Timestamp::now().at();
       }
-      block = std::move(generated_candidate->candidate);
+      block = std::move(candidate);
       processed_external_messages = generated_candidate->processed_external_messages;
+      boc_hashes = generated_candidate->boc_hashes.clone();
       bus_handle.publish<TraceEvent>(
           stats::CollateFinished::create(*attempted_collation_target, slot_start, id, finished_at_monotonic));
     } else {
@@ -149,7 +152,10 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
       delegation = ctx.delegation->clone();
     }
     auto candidate = td::make_ref<Candidate>(id, parent, ctx.leader.idx, std::move(block), std::move(signature),
-                                             std::move(delegation));
+                                             std::move(delegation), std::move(boc_hashes));
+    if (!candidate->is_empty()) {
+      state = state->apply(candidate);
+    }
     if (ctx.is_superseded()) {
       break;
     }

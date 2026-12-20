@@ -27,7 +27,7 @@ class ManagerFacade : public td::actor::Actor {
   virtual td::actor::Task<td::Ref<vm::Cell>> wait_block_state_root(BlockIdExt block_id, td::Timestamp timeout) = 0;
   virtual td::actor::Task<td::Ref<BlockData>> wait_block_data(BlockIdExt block_id, td::Timestamp timeout) = 0;
 
-  virtual void cache_block_candidate(BlockCandidate candidate) {
+  virtual void cache_block_candidate(BlockIdExt block_id, block::BlockDataWithHashes data) {
   }
 
   virtual void send_block_candidate_broadcast(BlockIdExt id, td::BufferSlice data, int mode) {
