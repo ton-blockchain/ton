@@ -58,7 +58,7 @@ class WaitBlockData : public td::actor::Actor {
   void set_is_hardfork(bool value);
   void start();
   void got_block_data_from_db(td::Ref<BlockData> data);
-  void loaded_data(ReceivedBlock data, bool from_manager);
+  void loaded_data(block::BlockDataWithHashes data, bool from_manager);
   void loaded_block_data(td::Ref<BlockData> block);
   void checked_proof_link();
   void failed_to_get_block_data_from_net(td::Status reason);

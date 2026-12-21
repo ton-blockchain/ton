@@ -11,6 +11,9 @@
 #include "adnl/adnl-node-id.hpp"
 #include "keys/keys.hpp"
 #include "ton/ton-types.h"
+#include "validator/candidate-roots.h"
+
+#include "fabric.h"
 
 namespace ton::validator::consensus {
 
@@ -181,13 +184,16 @@ struct Candidate : td::CntObject {
                                                                    td::uint32 expected_slot);
 
   Candidate(CandidateId id, ParentId parent_id, PeerValidatorId leader, std::variant<BlockIdExt, BlockCandidate> block,
-            td::BufferSlice signature, std::optional<Delegation> delegation = std::nullopt)
+            td::BufferSlice signature, std::optional<Delegation> delegation = std::nullopt,
+            td::optional<td::BufferSlice> boc_hashes = {}, CandidateRootsRef roots = {})
       : id(id)
       , parent_id(std::move(parent_id))
       , leader(leader)
       , block(std::move(block))
       , signature(std::move(signature))
-      , delegation(std::move(delegation)) {
+      , delegation(std::move(delegation))
+      , boc_hashes(std::move(boc_hashes))
+      , roots(std::move(roots)) {
     CHECK(std::holds_alternative<BlockCandidate>(this->block) || this->parent_id.has_value());
   }
 
@@ -197,6 +203,8 @@ struct Candidate : td::CntObject {
   td::BufferSlice serialize_for_broadcast() const;
   bool is_empty() const;
   adnl::AdnlNodeIdShort collated_by(const Bus& bus) const;
+  block::BlockDataWithHashes block_data_with_hashes() const;
+  td::Result<Ref<BlockData>> create_block() const;
 
  private:
   static td::Result<td::Ref<Candidate>> deserialize_data(tl::CandidateDataRef data,
@@ -213,6 +221,8 @@ struct Candidate : td::CntObject {
   std::variant<BlockIdExt, BlockCandidate> block;
   td::BufferSlice signature;
   std::optional<Delegation> delegation;
+  td::optional<td::BufferSlice> boc_hashes;
+  CandidateRootsRef roots;  // Optional decoded roots
 };
 
 using CandidateRef = td::Ref<Candidate>;

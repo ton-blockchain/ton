@@ -265,6 +265,9 @@ class NodeBuilder final : public td::actor::Actor {
     co_await td::actor::ask(keyring_, &ton::keyring::Keyring::add_key, key_, true);
     td::actor::send_closure(adnl_, &ton::adnl::Adnl::add_id, ton::adnl::AdnlNodeIdFull{key_.compute_public_key()},
                             make_addr_list(port_), td::uint8(0));
+    if (config_.protocol == Protocol::adnl) {
+      td::actor::send_closure(adnl_, &ton::adnl::Adnl::enable_native_adnl_ingress, id);
+    }
 
     td::actor::ActorId<ton::adnl::AdnlSenderInterface> sender = adnl_.get();
     if (config_.protocol == Protocol::quic) {

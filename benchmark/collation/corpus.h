@@ -30,6 +30,9 @@ struct LoadedCorpus {
 
 enum class CandidateSidecarKind { Full, Preloaded };
 
+// Keep only ConsensusExtraData for preloaded validation.
+td::Result<td::BufferSlice> strip_collated_data_proofs(td::Slice collated_data);
+
 // Writes all artifacts first, meta.json second, and manifest.sha256 last.  Each
 // file is replaced atomically.  The returned lowercase hex string is
 // SHA256(exact meta.json bytes), which is also the corpus id.

@@ -657,6 +657,9 @@ endif()
 add_executable(test-cells test/test-td-main.cpp ${CELLS_TEST_SOURCE})
 target_link_libraries(test-cells PRIVATE ton_crypto)
 
+add_executable(test-boc-compression test/test-td-main.cpp ${BOC_COMPRESSION_TEST_SOURCE})
+target_link_libraries(test-boc-compression PRIVATE ton_crypto)
+
 add_executable(test-fift test/test-td-main.cpp ${FIFT_TEST_SOURCE})
 target_link_libraries(test-fift PRIVATE fift-lib)
 
@@ -741,6 +744,7 @@ if (HAS_PARENT)
           ${TDDB_TEST_SOURCE}
           ${FEC_TEST_SOURCE}
           ${ED25519_TEST_SOURCE}
+          ${BOC_COMPRESSION_TEST_SOURCE}
           ${TONDB_TEST_SOURCE}
           ${BIGNUM_TEST_SOURCE}
           ${CELLS_TEST_SOURCE}
@@ -751,19 +755,22 @@ target_link_libraries(all_tests INTERFACE tdutils tdactor tdnet tdfec ton_db ton
 endif()
 #END internal
 
-set(TEST_OPTIONS "--regression ${CMAKE_CURRENT_SOURCE_DIR}/test/regression-tests.ans --filter -Bench")
-separate_arguments(TEST_OPTIONS)
+include(CMake/TestGroups.cmake)
+set(TON_REGRESSION_TESTS test-vm test-fift test-cells test-boc-compression)
+
 ton_test(test-ed25519)
 ton_test(test-bigint)
-ton_test(test-vm ${TEST_OPTIONS})
-ton_test(test-fift ${TEST_OPTIONS})
-ton_test(test-cells ${TEST_OPTIONS})
+foreach(target IN LISTS TON_REGRESSION_TESTS)
+  ton_isolated_test(${target} ${target})
+endforeach()
 ton_test(test-smartcont)
 ton_test(test-net)
 ton_test(test-tdactor)
 
 #BEGIN tonlib
-ton_test(test-tdutils)
+include(test/tdutils-tests.cmake)
+# The spin barriers in these tests slow down sharply under oversubscription.
+set_tests_properties(test-tdactor test-tdutils-queues PROPERTIES PROCESSORS 3)
 ton_test(test-tonlib-offline)
 #END tonlib
 
@@ -835,12 +842,22 @@ endif()
 if (NOT TON_ONLY_TONLIB)
 ton_test(test-adnl)
 ton_test(test-dht)
-ton_test(test-quic-sender)
+include(test/net/quic-sender-tests.cmake)
 ton_test(test-emulator)
 
 ton_test(test-fec)
-ton_test(test-tddb ${TEST_OPTIONS})
-ton_test(test-db ${TEST_OPTIONS})
+list(APPEND TON_REGRESSION_TESTS test-tddb test-db)
+ton_isolated_test(test-tddb test-tddb)
+include(test/db-tests.cmake)
+
+# The 16-thread benchmarks interfere with one another and QUIC bandwidth assertions.
+set_tests_properties(test-db-sha-threaded test-tdutils-hash-map-threaded test-quic-sender-bandwidth
+  PROPERTIES RESOURCE_LOCK high_cpu)
+# Schedule the longest groups early. Pair the threaded benchmarks with
+# restart scenarios that spend most of their time waiting for timeouts.
+set_tests_properties(test-db-sha-threaded test-tdutils-hash-map-threaded PROPERTIES PROCESSORS 2 COST 3)
+set_tests_properties(test-quic-sender-repeated-restart test-quic-sender-restart PROPERTIES COST 2)
+set_tests_properties(test-db-dynamic-boc2 test-db-dynamic-boc-threads test-db-dynamic-boc-actors PROPERTIES COST 1)
 
 add_subdirectory(test)
 endif()

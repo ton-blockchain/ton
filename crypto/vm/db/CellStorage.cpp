@@ -29,9 +29,64 @@
 namespace vm {
 namespace {
 
+constexpr td::int32 boc_refcnt_tag = -1;
+constexpr td::int32 large_refcnt_tag = -2;
+constexpr td::int32 large_boc_refcnt_tag = -3;
+constexpr td::uint64 max_small_refcnt = std::numeric_limits<td::int32>::max();
+
+template <class StorerT>
+void store_refcnt(td::uint64 refcnt, bool as_boc, StorerT &storer) {
+  CHECK(refcnt > 0);
+  if (refcnt > max_small_refcnt) {
+    storer.store_int(as_boc ? large_boc_refcnt_tag : large_refcnt_tag);
+    td::store(refcnt, storer);
+    return;
+  }
+  if (as_boc) {
+    storer.store_int(boc_refcnt_tag);
+  }
+  storer.store_int(static_cast<td::int32>(refcnt));
+}
+
+td::uint64 parse_refcnt(td::TlParser &parser, bool &as_boc) {
+  auto tag = parser.fetch_int();
+  as_boc = tag == boc_refcnt_tag || tag == large_boc_refcnt_tag;
+  if (tag == large_refcnt_tag || tag == large_boc_refcnt_tag) {
+    auto refcnt = parser.fetch_binary<td::uint64>();
+    if (refcnt <= max_small_refcnt) {
+      parser.set_error("Invalid large cell refcnt");
+    }
+    return refcnt;
+  }
+  auto refcnt = as_boc ? parser.fetch_int() : tag;
+  if (refcnt <= 0) {
+    parser.set_error("Invalid cell refcnt");
+    return 0;
+  }
+  return static_cast<td::uint64>(refcnt);
+}
+
+td::int64 parse_refcnt_diff(td::Slice diff) {
+  if (diff.size() == sizeof(td::int32)) {
+    return td::as<td::int32>(diff.data());
+  }
+  CHECK(diff.size() == sizeof(td::int64));
+  return td::as<td::int64>(diff.data());
+}
+
+void store_refcnt_diff(std::string &value, td::int64 diff) {
+  if (diff >= std::numeric_limits<td::int32>::min() && diff <= std::numeric_limits<td::int32>::max()) {
+    value.resize(sizeof(td::int32));
+    td::as<td::int32>(value.data()) = static_cast<td::int32>(diff);
+  } else {
+    value.resize(sizeof(td::int64));
+    td::as<td::int64>(value.data()) = diff;
+  }
+}
+
 class RefcntCellStorer {
  public:
-  RefcntCellStorer(td::int32 refcnt, const td::Ref<DataCell> &cell, bool as_boc, int max_level = vm::Cell::max_level)
+  RefcntCellStorer(td::uint64 refcnt, const td::Ref<DataCell> &cell, bool as_boc, int max_level = vm::Cell::max_level)
       : refcnt_(refcnt), cell_(cell), as_boc_(as_boc), max_level_(max_level) {
     CHECK(!as_boc_ || max_level_ == vm::Cell::max_level);
   }
@@ -40,16 +95,12 @@ class RefcntCellStorer {
   void store(StorerT &storer) const {
     TD_PERF_COUNTER(cell_store);
     using td::store;
+    store_refcnt(refcnt_, as_boc_, storer);
     if (as_boc_) {
-      td::int32 tag = -1;
-      store(tag, storer);
-      store(refcnt_, storer);
       td::BufferSlice data = vm::std_boc_serialize(cell_).move_as_ok();
       storer.store_slice(data);
       return;
     }
-    CHECK(refcnt_ > 0);
-    store(refcnt_, storer);
     CHECK(cell_.not_null())
     if (max_level_ == vm::Cell::max_level) {
       store(*cell_, storer);
@@ -91,7 +142,7 @@ class RefcntCellStorer {
   }
 
  private:
-  td::int32 refcnt_;
+  td::uint64 refcnt_;
   td::Ref<DataCell> cell_;
   bool as_boc_;
   int max_level_;
@@ -101,27 +152,19 @@ class RefcntCellParser {
  public:
   RefcntCellParser(bool need_data) : need_data_(need_data) {
   }
-  td::int32 refcnt;
+  td::uint64 refcnt;
   Ref<DataCell> cell;
   bool stored_boc_;
 
-  template <class ParserT>
-  void parse(ParserT &parser, ExtCellCreator &ext_cell_creator) {
-    using ::td::parse;
-    parse(refcnt, parser);
-    stored_boc_ = false;
-    if (refcnt == -1) {
-      stored_boc_ = true;
-      parse(refcnt, parser);
-    }
-    CHECK(refcnt > 0);
+  void parse(td::TlParser &parser, ExtCellCreator &ext_cell_creator) {
+    refcnt = parse_refcnt(parser, stored_boc_);
     if (!need_data_) {
       return;
     }
     auto status = [&]() -> td::Status {
       TRY_STATUS(parser.get_status());
       auto size = parser.get_left_len();
-      td::Slice data = parser.template fetch_string_raw<td::Slice>(size);
+      td::Slice data = parser.fetch_string_raw<td::Slice>(size);
       if (stored_boc_) {
         TRY_RESULT(boc, vm::std_boc_deserialize(data, false, true));
         TRY_RESULT(loaded_cell, boc->load_cell());
@@ -243,11 +286,7 @@ td::Result<CellLoader::LoadResult> CellLoader::load_refcnt(td::Slice hash) {
   }
   res.status = LoadResult::Ok;
   td::TlParser parser(serialized);
-  td::parse(res.refcnt_, parser);
-  if (res.refcnt_ == -1) {
-    parse(res.refcnt_, parser);
-  }
-  CHECK(res.refcnt_ > 0);
+  res.refcnt_ = parse_refcnt(parser, res.stored_boc_);
   TRY_STATUS(parser.get_status());
   return res;
 }
@@ -259,15 +298,15 @@ td::Status CellStorer::erase(td::Slice hash) {
   return kv_.erase(hash);
 }
 
-std::string CellStorer::serialize_value(td::int32 refcnt, const td::Ref<DataCell> &cell, bool as_boc, int max_level) {
+std::string CellStorer::serialize_value(td::uint64 refcnt, const td::Ref<DataCell> &cell, bool as_boc, int max_level) {
   return td::serialize(RefcntCellStorer(refcnt, cell, as_boc, max_level));
 }
 
-td::Status CellStorer::set(td::int32 refcnt, const td::Ref<DataCell> &cell, bool as_boc) {
+td::Status CellStorer::set(td::uint64 refcnt, const td::Ref<DataCell> &cell, bool as_boc) {
   return kv_.set(cell->get_hash().as_slice(), serialize_value(refcnt, cell, as_boc));
 }
 
-td::Status CellStorer::merge(td::Slice hash, td::int32 refcnt_diff) {
+td::Status CellStorer::merge(td::Slice hash, td::int64 refcnt_diff) {
   return kv_.merge(hash, serialize_refcnt_diffs(refcnt_diff));
 }
 
@@ -275,42 +314,58 @@ void CellStorer::merge_value_and_refcnt_diff(std::string &left, td::Slice right)
   if (right.empty()) {
     return;
   }
-  CHECK(left.size() > 4);
-  CHECK(right.size() == 4);
-
-  td::int32 left_refcnt = td::as<td::int32>(left.data());
-  size_t shift = 0;
-  if (left_refcnt == -1) {
-    CHECK(left.size() >= 8);
-    left_refcnt = td::as<td::int32>(left.data() + 4);
-    shift = 4;
+  if (right.size() == sizeof(td::int32) && left.size() > sizeof(td::int32)) {
+    // Optimization for a simple case: refcnt and diff are int32
+    auto field = left.data();
+    td::int32 old_refcnt = td::as<td::int32>(field);
+    if (old_refcnt == boc_refcnt_tag && left.size() > 2 * sizeof(td::int32)) {
+      field += sizeof(td::int32);
+      old_refcnt = td::as<td::int32>(field);
+    }
+    if (old_refcnt > 0) {
+      auto refcnt = apply_refcnt_diff(static_cast<td::uint64>(old_refcnt), parse_refcnt_diff(right));
+      if (refcnt <= max_small_refcnt) {
+        CHECK(refcnt > 0);
+        td::as<td::int32>(field) = static_cast<td::int32>(refcnt);
+        return;
+      }
+    }
   }
-  td::int32 right_refcnt_diff = td::as<td::int32>(right.data());
-  td::int32 new_refcnt = left_refcnt + right_refcnt_diff;
-  CHECK(new_refcnt > 0);
-  td::as<td::int32>(left.data() + shift) = new_refcnt;
+  td::TlParser parser(left);
+  bool as_boc;
+  auto refcnt = parse_refcnt(parser, as_boc);
+  parser.get_status().ensure();
+  CHECK(parser.get_left_len() > 0);
+  auto header_size = left.size() - parser.get_left_len();
+
+  unsigned char header[sizeof(td::int32) + sizeof(td::uint64)];
+  td::TlStorerUnsafe storer(header);
+  store_refcnt(apply_refcnt_diff(refcnt, parse_refcnt_diff(right)), as_boc, storer);
+  left.replace(0, header_size, reinterpret_cast<const char *>(header), storer.get_buf() - header);
 }
-void CellStorer::merge_refcnt_diffs(std::string &left, td::Slice right) {
+
+bool CellStorer::merge_refcnt_diffs(std::string &left, td::Slice right) {
   if (right.empty()) {
-    return;
+    return true;
   }
   if (left.empty()) {
     left = right.str();
-    return;
+    return true;
   }
-  CHECK(left.size() == 4);
-  CHECK(right.size() == 4);
-  td::int32 left_refcnt_diff = td::as<td::int32>(left.data());
-  td::int32 right_refcnt_diff = td::as<td::int32>(right.data());
-  td::int32 total_refcnt_diff = left_refcnt_diff + right_refcnt_diff;
-  td::as<td::int32>(left.data()) = total_refcnt_diff;
+  auto a = parse_refcnt_diff(left);
+  auto b = parse_refcnt_diff(right);
+  if (!can_add_refcnt_diffs(a, b)) {
+    return false;
+  }
+  store_refcnt_diff(left, a + b);
+  return true;
 }
 
-std::string CellStorer::serialize_refcnt_diffs(td::int32 refcnt_diff) {
+std::string CellStorer::serialize_refcnt_diffs(td::int64 refcnt_diff) {
   TD_PERF_COUNTER(cell_store_refcnt_diff);
-  std::string s(4, 0);
-  td::as<td::int32>(s.data()) = refcnt_diff;
-  return s;
+  std::string value;
+  store_refcnt_diff(value, refcnt_diff);
+  return value;
 }
 
 td::Status CellStorer::apply_diff(const Diff &diff) {

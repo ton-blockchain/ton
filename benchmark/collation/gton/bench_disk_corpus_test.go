@@ -178,7 +178,7 @@ func TestDiskCorpusCrossAcceptance(t *testing.T) {
 	} {
 		t.Run("reference/"+variant.name, func(t *testing.T) {
 			semantics := NewSemanticVerifier(tvm.NewTVM())
-			if err := validateDiskCorpusCandidate(ctx, corpus.request, variant.candidate, semantics); err != nil {
+			if err := validateDiskCorpusCandidate(ctx, corpus.request, variant.candidate, semantics, variant.name == "collated"); err != nil {
 				t.Fatalf("verify reference %s candidate: %v", variant.name, err)
 			}
 		})
@@ -191,7 +191,7 @@ func TestDiskCorpusCrossAcceptance(t *testing.T) {
 	}
 	assertDiskCorpusCandidate(t, corpus, candidate)
 	semantics := NewSemanticVerifier(tvm.NewTVM())
-	if err = validateDiskCorpusCandidate(ctx, corpus.request, candidate, semantics); err != nil {
+	if err = validateDiskCorpusCandidate(ctx, corpus.request, candidate, semantics, true); err != nil {
 		t.Fatalf("verify gton candidate built from disk corpus: %v", err)
 	}
 	if out := os.Getenv(diskCorpusCandidateOutputEnvironment); out != "" {
@@ -417,14 +417,14 @@ func BenchmarkValidateDiskCorpus(b *testing.B) {
 		b.Run(variant.name, func(b *testing.B) {
 			ctx := context.Background()
 			semantics := NewSemanticVerifier(tvm.NewTVM())
-			if err := validateDiskCorpusCandidate(ctx, corpus.request, variant.candidate, semantics); err != nil {
+			if err := validateDiskCorpusCandidate(ctx, corpus.request, variant.candidate, semantics, variant.name == "collated"); err != nil {
 				b.Fatalf("validation preflight: %v", err)
 			}
 
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				if err := validateDiskCorpusCandidate(ctx, corpus.request, variant.candidate, semantics); err != nil {
+				if err := validateDiskCorpusCandidate(ctx, corpus.request, variant.candidate, semantics, variant.name == "collated"); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -614,7 +614,7 @@ func readDiskCorpus(dir string) (*diskCorpus, error) {
 		return nil, err
 	}
 	acquisition := LocalAcquisition{
-		configs: localConfigCache{entries: make(map[cell.Hash]localPreparedConfig)},
+		configs: localConfigCache{entries: make(map[localConfigKey]localPreparedConfig)},
 	}
 	masterView, err := acquisition.masterView(masterPrevious, masterState, snapshot)
 	if err != nil {
@@ -705,6 +705,10 @@ func readDiskCorpus(dir string) (*diskCorpus, error) {
 			},
 			message: prepared,
 		}
+		if prepared.Message().MsgType != tlb.MsgTypeExternalIn {
+			return nil, fmt.Errorf("%s is not an external inbound message", key)
+		}
+		copy(externals[i].normalizedHash[:], prepared.Message().AsExternalIn().NormalizedHash())
 	}
 
 	request := ShardRequest{
@@ -1150,7 +1154,10 @@ func readDiskCorpusArtifact(dir, key string, entry diskCorpusFile, maxCells int)
 	if gotSHA != wantSHA {
 		return diskCorpusArtifact{}, fmt.Errorf("files.%s sha256 = %x, want %x", key, gotSHA, wantSHA)
 	}
-	roots, err := cell.FromBOCMultiRootWithOptions(raw, cell.BOCParseOptions{MaxCells: maxCells})
+	roots, err := cell.FromBOCMultiRootWithOptions(raw, cell.BOCParseOptions{
+		MaxCells:              maxCells,
+		AllowNonZeroLevelRoot: key == "candidate_collated_full",
+	})
 	if err != nil {
 		if maxCells > 0 {
 			return diskCorpusArtifact{}, fmt.Errorf(
@@ -1365,6 +1372,7 @@ func validateDiskCorpusCandidate(
 	req ShardRequest,
 	candidate *Candidate,
 	semantics CandidateTransitionVerifier,
+	requireFull bool,
 ) error {
 	prepared, err := prepareValidationCandidate(
 		ctx,
@@ -1377,7 +1385,7 @@ func validateDiskCorpusCandidate(
 			CollatedData: candidate.CollatedData,
 		},
 		candidate.CreatedBy,
-		false,
+		collatedDataPolicy{requireFull: requireFull},
 		[]PreviousBlock{req.Previous},
 	)
 	if err != nil {
@@ -1396,10 +1404,9 @@ func validateDiskCorpusCandidate(
 		NeighborShardEndLT: req.NeighborShardEndLT,
 		Semantics:          semantics,
 		Candidate:          prepared.candidate,
-		stateProven:        prepared.verified.collated.full,
 	}
 
-	return verifyPreparedShardCandidate(ctx, verification, &prepared.verified)
+	return verifyPreparedShardCandidate(ctx, verification, prepared)
 }
 
 func assertDiskCorpusCandidate(tb testing.TB, corpus *diskCorpus, candidate *Candidate) {

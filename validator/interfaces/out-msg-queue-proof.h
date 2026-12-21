@@ -40,19 +40,6 @@ struct OutMsgQueueProof : public td::CntObject {
   Ref<vm::Cell> block_state_proof_;
   bool is_local_ = false;
   td::int32 msg_count_;  // -1 - no limit
-
-  static td::Result<std::vector<td::Ref<OutMsgQueueProof>>> fetch(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                                                  block::ImportedMsgQueueLimits limits,
-                                                                  const ton_api::tonNode_outMsgQueueProof &f);
-
-  struct OneBlock {
-    BlockIdExt id;
-    Ref<vm::Cell> state_root;
-    Ref<vm::Cell> block_root;
-  };
-  static td::Result<tl_object_ptr<ton_api::tonNode_outMsgQueueProof>> build(ShardIdFull dst_shard,
-                                                                            std::vector<OneBlock> blocks,
-                                                                            block::ImportedMsgQueueLimits limits);
 };
 
 }  // namespace validator

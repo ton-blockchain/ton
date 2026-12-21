@@ -25,9 +25,9 @@
 
 #include <cstring>
 #include <mutex>
-#include <unordered_set>
 #include <utility>
 
+#include "td/utils/HashSet.h"
 #include "td/utils/ScopeGuard.h"
 #include "td/utils/StringBuilder.h"
 #include "td/utils/ThreadSafeCounter.h"
@@ -378,7 +378,7 @@ Result<size_t> FileFd::pread(MutableSlice slice, int64 offset) const {
 }
 
 static std::mutex in_process_lock_mutex;
-static std::unordered_set<string> locked_files;
+static HashSet<string> locked_files;
 
 static Status create_local_lock(const string &path, int32 &max_tries) {
   while (true) {

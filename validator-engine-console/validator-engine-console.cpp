@@ -150,7 +150,6 @@ void ValidatorEngineConsole::run() {
   add_query_runner(std::make_unique<QueryRunnerImpl<GetActorStatsQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<GetPerfTimerStatsJsonQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<GetShardOutQueueSizeQuery>>());
-  add_query_runner(std::make_unique<QueryRunnerImpl<SetExtMessagesBroadcastDisabledQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<AddCustomOverlayQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<DelCustomOverlayQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<ShowCustomOverlaysQuery>>());
@@ -171,10 +170,6 @@ void ValidatorEngineConsole::run() {
   add_query_runner(std::make_unique<QueryRunnerImpl<SetCollatorsListQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<ClearCollatorsListQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<ShowCollatorsListQuery>>());
-  add_query_runner(std::make_unique<QueryRunnerImpl<SignOverlayMemberCertificateQuery>>());
-  add_query_runner(std::make_unique<QueryRunnerImpl<ImportProtectedOverlayMemberCertificateQuery>>());
-  add_query_runner(std::make_unique<QueryRunnerImpl<AddProtectedOverlayClientQuery>>());
-  add_query_runner(std::make_unique<QueryRunnerImpl<DelProtectedOverlayClientQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<SetShardBlockVerifierConfigQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<ClearShardBlockVerifierConfigQuery>>());
   add_query_runner(std::make_unique<QueryRunnerImpl<ShowShardBlockVerifierConfigQuery>>());

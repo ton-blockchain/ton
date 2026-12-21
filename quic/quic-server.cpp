@@ -613,6 +613,25 @@ void QuicServer::set_reserved_only(bool reserved_only) {
   update_alarm();
 }
 
+bool QuicServer::allows_ip(const td::IPAddress &address) const {
+  return !options_.ip_allowlist_enabled || (address.is_ipv4() && options_.ip_allowlist.contains(address.get_ipv4()));
+}
+
+void QuicServer::set_ip_allowlist(bool enabled, IpAllowlist ips) {
+  options_.ip_allowlist_enabled = enabled;
+  options_.ip_allowlist = std::move(ips);
+  if (!enabled) {
+    return;
+  }
+  for (const auto &[cid, state] : connections_) {
+    if (!allows_ip(state->remote_address)) {
+      to_erase_connections_.emplace_back(cid, false);
+    }
+  }
+  erase_pending_connections();
+  update_alarm();
+}
+
 void QuicServer::alarm() {
   loop();
 }
@@ -940,6 +959,9 @@ td::Result<QuicConnectionId> QuicServer::connect(td::Slice host, int port, td::E
                                                  td::Slice alpn, td::Slice sni) {
   td::IPAddress remote_address;
   TRY_STATUS(remote_address.init_host_port(host.str(), port));
+  if (!allows_ip(remote_address)) {
+    return td::Status::Error("QUIC destination IP is outside the allowlist");
+  }
   TRY_RESULT(local_address, fd_.get_local_address());  // TODO: we may avoid system call here
 
   // Do not check flood here, because connect is initiated by us
@@ -1057,7 +1079,7 @@ void QuicServer::drain_ingress() {
         std::map<QuicConnectionId, size_t> conn_to_idx;
         std::vector<size_t> packet_conn_idx(cnt);
         for (size_t i = 0; i < cnt; i++) {
-          if (ingress_errors_[i].is_ok()) {
+          if (ingress_errors_[i].is_ok() && allows_ip(ingress_msg_[i].address)) {
             auto vc = VersionCid::from_datagram(ingress_messages_[i].data);
             if (vc.is_ok()) {
               auto [it, inserted] = conn_to_idx.try_emplace(vc.ok().dcid, conn_to_idx.size());
@@ -1084,6 +1106,12 @@ void QuicServer::drain_ingress() {
       bytes_budget -= std::max<size_t>(ingress_messages_[i].data.size(), 256);
       if (ingress_errors_[i].is_error()) {
         LOG(DEBUG) << "dropping inbound packet from " << ingress_msg_[i].address << ": " << ingress_errors_[i];
+        continue;
+      }
+      if (!allows_ip(ingress_msg_[i].address)) {
+        udp_wire_.dir.at(metrics::Direction::in)
+            .dropped.at(metrics::Reason::isolated)
+            .inc(datagram_count(ingress_messages_[i]));
         continue;
       }
       ingress_msg_[i].storage = ingress_messages_[i].data;

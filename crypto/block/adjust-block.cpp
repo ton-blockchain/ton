@@ -95,7 +95,7 @@ bool save_block(std::string filename, Ref<vm::Cell> root, ton::BlockIdExt& id) {
     throw IntError{"new block has no root"};
   }
   id.root_hash = root->get_hash().bits();
-  auto res = vm::std_boc_serialize(std::move(root), 31);
+  auto res = block::serialize_block(std::move(root));
   if (res.is_error()) {
     throw IntError{PSTRING() << "cannot serialize modified block as a bag-of-cells: "
                              << res.move_as_error().to_string()};

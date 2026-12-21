@@ -17,6 +17,9 @@
     Copyright 2017-2020 Telegram Systems LLP
 */
 #pragma once
+
+#include <limits>
+
 #include "td/db/KeyValue.h"
 #include "td/utils/Slice.h"
 #include "td/utils/Status.h"
@@ -26,6 +29,22 @@
 namespace vm {
 using KeyValue = td::KeyValue;
 using KeyValueReader = td::KeyValueReader;
+
+inline bool can_add_refcnt_diffs(td::int64 left, td::int64 right) {
+  return right >= 0 ? left <= std::numeric_limits<td::int64>::max() - right
+                    : left >= std::numeric_limits<td::int64>::min() - right;
+}
+
+inline td::uint64 apply_refcnt_diff(td::uint64 refcnt, td::int64 diff) {
+  td::uint64 result = refcnt + diff;
+  CHECK(diff < 0 ? result < refcnt : result >= refcnt);
+  return result;
+}
+
+inline td::int64 add_refcnt_diffs(td::int64 left, td::int64 right) {
+  CHECK(can_add_refcnt_diffs(left, right));
+  return left + right;
+}
 
 class CellLoader {
  public:
@@ -38,12 +57,12 @@ class CellLoader {
       return cell_;
     }
 
-    td::int32 refcnt() const {
+    td::uint64 refcnt() const {
       return refcnt_;
     }
 
     Ref<DataCell> cell_;
-    td::int32 refcnt_{0};
+    td::uint64 refcnt_{0};
     bool stored_boc_{false};
   };
   CellLoader(std::shared_ptr<KeyValueReader> reader, std::function<void(const LoadResult &)> on_load_callback = {});
@@ -65,14 +84,15 @@ class CellStorer {
  public:
   CellStorer(KeyValue &kv);
   td::Status erase(td::Slice hash);
-  td::Status set(td::int32 refcnt, const td::Ref<DataCell> &cell, bool as_boc);
-  td::Status merge(td::Slice hash, td::int32 refcnt_diff);
+  td::Status set(td::uint64 refcnt, const td::Ref<DataCell> &cell, bool as_boc);
+  td::Status merge(td::Slice hash, td::int64 refcnt_diff);
 
   static void merge_value_and_refcnt_diff(std::string &value, td::Slice right);
-  static void merge_refcnt_diffs(std::string &left, td::Slice right);
-  static std::string serialize_refcnt_diffs(td::int32 refcnt_diff);
+  // Returns false if the sum needs more than a signed 64-bit operand.
+  static bool merge_refcnt_diffs(std::string &left, td::Slice right);
+  static std::string serialize_refcnt_diffs(td::int64 refcnt_diff);
 
-  static std::string serialize_value(td::int32 refcnt, const td::Ref<DataCell> &cell, bool as_boc,
+  static std::string serialize_value(td::uint64 refcnt, const td::Ref<DataCell> &cell, bool as_boc,
                                      int max_level = vm::Cell::max_level);
 
   struct Diff {

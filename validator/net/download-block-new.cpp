@@ -17,7 +17,6 @@
     Copyright 2017-2020 Telegram Systems LLP
 */
 #include "adnl/utils.hpp"
-#include "td/utils/overloaded.h"
 #include "ton/ton-io.hpp"
 #include "ton/ton-shard.h"
 #include "ton/ton-tl.hpp"
@@ -35,14 +34,13 @@ namespace fullnode {
 DownloadBlockNew::DownloadBlockNew(BlockIdExt block_id, QuerySender query_sender, td::uint32 priority,
                                    td::Timestamp timeout,
                                    td::actor::ActorId<ValidatorManagerInterface> validator_manager,
-                                   td::Promise<ReceivedBlock> promise)
+                                   td::Promise<block::BlockDataWithHashes> promise)
     : block_id_(block_id)
     , query_sender_(std::move(query_sender))
     , priority_(priority)
     , timeout_(timeout)
     , validator_manager_(validator_manager)
     , promise_(std::move(promise))
-    , block_{block_id_, td::BufferSlice()}
     , allow_partial_proof_{!block_id_.is_masterchain()} {
 }
 
@@ -91,16 +89,14 @@ void DownloadBlockNew::start_up() {
 void DownloadBlockNew::got_block_handle(BlockHandle handle) {
   handle_ = std::move(handle);
 
-  if ((handle_->inited_proof() || (handle_->inited_proof_link() && allow_partial_proof_) || skip_proof_) &&
-      handle_->received()) {
-    CHECK(block_.id == block_id_);
+  if ((handle_->inited_proof() || (handle_->inited_proof_link() && allow_partial_proof_)) && handle_->received()) {
     CHECK(handle_->id() == block_id_);
     auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<td::Ref<BlockData>> R) {
       if (R.is_error()) {
         td::actor::send_closure(SelfId, &DownloadBlockNew::abort_query,
                                 R.move_as_error_prefix("failed to get from db: "));
       } else {
-        td::actor::send_closure(SelfId, &DownloadBlockNew::got_data_from_db, R.move_as_ok()->data());
+        td::actor::send_closure(SelfId, &DownloadBlockNew::got_data_from_db, R.move_as_ok()->data_with_hashes());
       }
     });
     td::actor::send_closure(validator_manager_, &ValidatorManagerInterface::get_block_data_from_db, handle_,
@@ -151,64 +147,10 @@ void DownloadBlockNew::got_data(td::BufferSlice data) {
     return;
   }
 
-  // Check if state is needed for decompression
-  auto R_requires_state = need_state_for_decompression(*f);
-  if (R_requires_state.is_error()) {
-    abort_query(R_requires_state.move_as_error_prefix("failed to check if state is required: "));
-    return;
-  }
-
-  if (R_requires_state.move_as_ok()) {
-    // Only tonNode_dataFullCompressedV2 may require state
-    ton_api::downcast_call(
-        *f, td::overloaded(
-                [&](ton_api::tonNode_dataFullCompressedV2 &compressed_v2) {
-                  BlockIdExt id = create_block_id(compressed_v2.id_);
-
-                  auto R_prev_blocks = extract_prev_blocks_from_proof(compressed_v2.proof_.as_slice(), id);
-                  if (R_prev_blocks.is_error()) {
-                    abort_query(R_prev_blocks.move_as_error_prefix("failed to extract prev block IDs: "));
-                    return;
-                  }
-                  auto prev_blocks = R_prev_blocks.move_as_ok();
-                  if (id != block_id_) {
-                    abort_query(td::Status::Error("block id mismatch"));
-                    return;
-                  }
-                  auto P_state = td::PromiseCreator::lambda([SelfId = actor_id(this), data_full = std::move(f)](
-                                                                td::Result<td::Ref<ShardState>> R_state) mutable {
-                    if (R_state.is_error()) {
-                      td::actor::send_closure(
-                          SelfId, &DownloadBlockNew::abort_query,
-                          R_state.move_as_error_prefix("failed to get state for block full decompression: "));
-                      return;
-                    }
-                    td::actor::send_closure(SelfId, &DownloadBlockNew::got_ready_to_deserialize, std::move(data_full),
-                                            R_state.move_as_ok());
-                  });
-                  td::actor::send_closure(validator_manager_, &ValidatorManagerInterface::wait_state_by_prev_blocks, id,
-                                          std::move(prev_blocks), std::move(P_state));
-                },
-                [&](auto &) { UNREACHABLE(); }));
-    return;
-  }
-
-  // Call got_state_for_block_full without state
-  got_ready_to_deserialize(std::move(f));
-}
-
-void DownloadBlockNew::got_ready_to_deserialize(tl_object_ptr<ton_api::tonNode_DataFull> data_full,
-                                                td::Ref<ShardState> state) {
-  td::Ref<vm::Cell> state_root;
-  if (state.not_null()) {
-    state_root = state->root_cell();
-  }
-
   BlockIdExt id;
-  td::BufferSlice proof, block_data;
+  td::BufferSlice proof;
   bool is_link;
-  td::Status S = deserialize_block_full(*data_full, id, proof, block_data, is_link,
-                                        overlay::Overlays::max_fec_broadcast_size(), state_root);
+  td::Status S = deserialize_block_full(*f, id, proof, block_, is_link, overlay::Overlays::max_fec_broadcast_size());
   if (S.is_error()) {
     abort_query(S.move_as_error_prefix("cannot deserialize block: "));
     return;
@@ -220,12 +162,6 @@ void DownloadBlockNew::got_ready_to_deserialize(tl_object_ptr<ton_api::tonNode_D
   }
   if (id != block_id_) {
     abort_query(td::Status::Error(ErrorCode::protoviolation, "received data for wrong block"));
-    return;
-  }
-  block_.id = id;
-  block_.data = std::move(block_data);
-  if (td::sha256_bits256(block_.data.as_slice()) != id.file_hash) {
-    abort_query(td::Status::Error(ErrorCode::protoviolation, "received data with bad hash"));
     return;
   }
 
@@ -245,12 +181,14 @@ void DownloadBlockNew::got_ready_to_deserialize(tl_object_ptr<ton_api::tonNode_D
   }
 }
 
-void DownloadBlockNew::got_data_from_db(td::BufferSlice data) {
-  block_.data = std::move(data);
+void DownloadBlockNew::got_data_from_db(block::BlockDataWithHashes data) {
+  block_ = std::move(data);
   finish_query();
 }
 
 void DownloadBlockNew::checked_block_proof() {
+  VLOG(full_node, WARNING) << "Block data receive type=query block_id=" << block_id_
+                           << " data_size=" << block_.data.size();
   finish_query();
 }
 

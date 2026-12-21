@@ -174,7 +174,7 @@ td::ThreadSafeCounter ArenaPrunnedCellCreator::cells_count_;
 ArenaPrunnedCellCreator::ArenaAllocator ArenaPrunnedCellCreator::arena_;
 
 struct CellInfo {
-  mutable td::int32 db_refcnt{0};
+  mutable td::uint64 db_refcnt{0};
   Ref<DataCell> cell;
 };
 static_assert(sizeof(CellInfo) == 16);
@@ -511,7 +511,7 @@ class CellStorage {
     }
   }
 
-  void set(td::int32 refcnt, Ref<DataCell> cell) {
+  void set(td::uint64 refcnt, Ref<DataCell> cell) {
     auto lock = local_access_.lock();
     //LOG(ERROR) << "setting refcnt to " << refcnt << ", cell " << td::base64_encode(cell->get_hash().as_slice());
     auto hash = cell->get_hash();
@@ -559,13 +559,13 @@ class CellStorage {
     if (options.use_less_memory_during_creation) {
       auto [new_cell_count, new_desc_count] = parallel_scan_cells(
           default_pc_creator, options.use_arena,
-          [&](td::int32 refcnt, Ref<DataCell> cell) { initial_set_without_refs(refcnt, std::move(cell)); });
+          [&](td::uint64 refcnt, Ref<DataCell> cell) { initial_set_without_refs(refcnt, std::move(cell)); });
       cell_count = new_cell_count;
       desc_count = new_desc_count;
     } else {
       auto [new_cell_count, new_desc_count] =
           parallel_scan_cells(arena_pc_creator, options.use_arena,
-                              [&](td::int32 refcnt, Ref<DataCell> cell) { initial_set(refcnt, std::move(cell)); });
+                              [&](td::uint64 refcnt, Ref<DataCell> cell) { initial_set(refcnt, std::move(cell)); });
       cell_count = new_cell_count;
       desc_count = new_desc_count;
     }
@@ -590,7 +590,7 @@ class CellStorage {
     if (options.use_less_memory_during_creation) {
       auto [new_cell_count, new_desc_count] =
           parallel_scan_cells(default_pc_creator, false,
-                              [&](td::int32 refcnt, Ref<DataCell> cell) { secondary_set(refcnt, std::move(cell)); });
+                              [&](td::uint64 refcnt, Ref<DataCell> cell) { secondary_set(refcnt, std::move(cell)); });
       CHECK(new_cell_count == cell_count);
       CHECK(new_desc_count == desc_count);
     } else {
@@ -664,13 +664,13 @@ class CellStorage {
     }
   }
 
-  void initial_set(td::int32 refcnt, Ref<DataCell> cell) {
+  void initial_set(td::uint64 refcnt, Ref<DataCell> cell) {
     CHECK(!inited_);
     auto bucket = get_bucket(cell->get_hash()).unique_access();
     bucket->cells_.push_back({.db_refcnt = refcnt, .cell = std::move(cell)});
   }
 
-  void initial_set_without_refs(td::int32 refcnt, Ref<DataCell> cell_ref) {
+  void initial_set_without_refs(td::uint64 refcnt, Ref<DataCell> cell_ref) {
     CHECK(!inited_);
     auto bucket = get_bucket(cell_ref->get_hash()).unique_access();
     auto &cell = const_cast<DataCell &>(*cell_ref);
@@ -683,7 +683,7 @@ class CellStorage {
     bucket->cells_.push_back({.db_refcnt = refcnt, .cell = std::move(cell_ref)});
   }
 
-  void secondary_set(td::int32 refcnt, Ref<DataCell> cell_copy) {
+  void secondary_set(td::uint64 refcnt, Ref<DataCell> cell_copy) {
     CHECK(!inited_);
     auto bucket = get_bucket(cell_copy->get_hash()).unique_access();
     auto info = bucket->infos_.find(cell_copy->get_hash());
@@ -735,10 +735,12 @@ class CellStorage {
   DynamicBagOfCellsDb::Stats validate_bucket_a(CellBucket &bucket) {
     DynamicBagOfCellsDb::Stats stats;
     bucket.infos_.for_each([&](auto &it) {
-      int cell_ref_cnt = it.cell->get_refcnt();
-      CHECK(it.db_refcnt + 1 >= cell_ref_cnt);
-      auto extra_refcnt = it.db_refcnt + 1 - cell_ref_cnt;
-      if (extra_refcnt != 0) {
+      // The table owns one reference in addition to those from other cells.
+      auto cell_refcnt = it.cell->get_refcnt();
+      CHECK(cell_refcnt > 0);
+      auto incoming_refs = (td::uint64)cell_refcnt - 1;
+      CHECK(it.db_refcnt >= incoming_refs);
+      if (it.db_refcnt > incoming_refs) {
         bucket.roots_.push_back(it.cell);
         stats.roots_total_count++;
       }
@@ -813,7 +815,7 @@ class MetaStorage {
 
  private:
   mutable UniqueAccess local_access_;
-  std::unordered_map<std::string, std::string> meta_;
+  td::HashMap<std::string, std::string> meta_;
   std::vector<CellStorer::MetaDiff> meta_diffs_;
 };
 
@@ -888,8 +890,7 @@ class InMemoryBagOfCellsDb : public DynamicBagOfCellsDb {
       if (info.diff_refcnt == 0) {
         continue;
       }
-      auto refcnt = td::narrow_cast<td::int32>(static_cast<td::int64>(info.db_refcnt) + info.diff_refcnt);
-      LOG_CHECK(refcnt >= 0) << info.db_refcnt << " + " << info.diff_refcnt;
+      auto refcnt = apply_refcnt_diff(info.db_refcnt, info.diff_refcnt);
       if (refcnt > 0) {
         if (info.db_refcnt == 0) {
           TRY_STATUS(cell_storer.set(refcnt, info.cell, false));
@@ -967,8 +968,8 @@ class InMemoryBagOfCellsDb : public DynamicBagOfCellsDb {
   td::unique_ptr<MetaStorage> meta_storage_;
 
   struct Info {
-    mutable td::int32 db_refcnt{0};
-    mutable td::int32 diff_refcnt{0};
+    mutable td::uint64 db_refcnt{0};
+    mutable td::int64 diff_refcnt{0};
     Ref<DataCell> cell;
     vm::CellHash key() const {
       return cell->get_hash();
@@ -1005,8 +1006,7 @@ class InMemoryBagOfCellsDb : public DynamicBagOfCellsDb {
   Ref<DataCell> do_inc(Ref<Cell> cell) {
     auto cell_hash = cell->get_hash();
     if (auto it = info_.find(cell_hash.as_slice()); it != info_.end()) {
-      CHECK(it->diff_refcnt != std::numeric_limits<td::int32>::max());
-      it->diff_refcnt++;
+      it->diff_refcnt = add_refcnt_diffs(it->diff_refcnt, 1);
       return it->cell;
     }
     if (auto o_info = storage_->get_info(cell_hash)) {
@@ -1031,13 +1031,12 @@ class InMemoryBagOfCellsDb : public DynamicBagOfCellsDb {
     auto cell_hash = cell->get_hash();
     auto it = info_.find(cell_hash.as_slice());
     if (it != info_.end()) {
-      CHECK(it->diff_refcnt != std::numeric_limits<td::int32>::min());
-      --it->diff_refcnt;
+      it->diff_refcnt = add_refcnt_diffs(it->diff_refcnt, -1);
     } else {
       auto info = *storage_->get_info(cell_hash);
       it = info_.emplace(Info{.db_refcnt = info.db_refcnt, .diff_refcnt = -1, .cell = info.cell}).first;
     }
-    if (it->diff_refcnt + it->db_refcnt != 0) {
+    if (apply_refcnt_diff(it->db_refcnt, it->diff_refcnt) != 0) {
       return;
     }
     CellSlice cs(NoVm{}, std::move(cell));

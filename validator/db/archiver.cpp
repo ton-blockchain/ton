@@ -57,26 +57,36 @@ td::actor::Task<> BlockArchiver::run_inner() {
     td::uint32 monitor_min_split = state->monitor_min_split_depth(basechainId);
     td::actor::send_closure(archive_, &ArchiveManager::set_current_shard_split_depth, monitor_min_split);
   }
+  VLOG(validator, DEBUG) << "loading data";
+  BlockFiles block_files;
+  td::actor::StartedTask<td::BufferSlice> task_data, task_boc_hashes, task_proof, task_proof_link;
   std::vector<FileReference> file_refs;
   if (handle_->received()) {
-    file_refs.push_back(fileref::Block{handle_->id()});
+    task_data = td::actor::ask(archive_, &ArchiveManager::get_file, handle_, fileref::Block{handle_->id()});
+  }
+  if (handle_->stored_boc_hashes()) {
+    task_boc_hashes = td::actor::ask(archive_, &ArchiveManager::get_file, handle_, fileref::BlockHashes{handle_->id()});
   }
   if (handle_->inited_proof()) {
-    file_refs.push_back(fileref::Proof{handle_->id()});
+    task_proof = td::actor::ask(archive_, &ArchiveManager::get_file, handle_, fileref::Proof{handle_->id()});
   }
   if (handle_->inited_proof_link()) {
-    file_refs.push_back(fileref::ProofLink{handle_->id()});
+    task_proof_link = td::actor::ask(archive_, &ArchiveManager::get_file, handle_, fileref::ProofLink{handle_->id()});
   }
-  std::vector<td::actor::StartedTask<std::pair<FileReference, td::BufferSlice>>> tasks;
-  for (FileReference ref : file_refs) {
-    tasks.push_back(td::actor::ask(archive_, &ArchiveManager::get_file, handle_, ref)
-                        .then([ref](td::BufferSlice data) { return std::make_pair(ref, std::move(data)); })
-                        .start());
+  if (task_data.valid()) {
+    block_files.data = co_await std::move(task_data);
   }
-  VLOG(validator, DEBUG) << "loading data";
-  std::vector<std::pair<FileReference, td::BufferSlice>> files = co_await td::actor::all(std::move(tasks));
+  if (task_boc_hashes.valid()) {
+    block_files.boc_hashes = co_await std::move(task_boc_hashes);
+  }
+  if (task_proof.valid()) {
+    block_files.proof = co_await std::move(task_proof);
+  }
+  if (task_proof_link.valid()) {
+    block_files.proof_link = co_await std::move(task_proof_link);
+  }
   VLOG(validator, DEBUG) << "loaded data";
-  co_await td::actor::ask(archive_, &ArchiveManager::move_block_to_archive, handle_, std::move(files));
+  co_await td::actor::ask(archive_, &ArchiveManager::move_block_to_archive, handle_, std::move(block_files));
   co_return {};
 }
 

@@ -9,8 +9,8 @@
 #include "td/utils/overloaded.h"
 
 #include "bus.h"
-#include "checksum.h"
 #include "payload.h"
+#include "types.h"
 
 namespace ton::validator::consensus {
 
@@ -29,7 +29,7 @@ bool check_consensus_signature(const PublicKey& key, ValidatorSessionId session,
   if (encryptor.is_error()) {
     return false;
   }
-  return encryptor.move_as_ok()->check_signature(signed_data, signature).is_ok();
+  return encryptor.move_as_ok()->check_signature(signed_data, signature, td::SignatureDomain::Consensus).is_ok();
 }
 
 bool PeerValidator::check_signature(ValidatorSessionId session, td::Slice data, td::Slice signature) const {
@@ -167,6 +167,8 @@ td::Result<CandidateRef> Candidate::deserialize_data(tl::CandidateDataRef broadc
     std::variant<BlockIdExt, BlockCandidate> block;
     td::BufferSlice signature;
     CandidateHashData hash_builder;
+    td::optional<td::BufferSlice> boc_hashes = {};
+    CandidateRootsRef roots = {};
   };
   td::Result<ExtractedData> maybe_data;
 
@@ -201,31 +203,27 @@ td::Result<CandidateRef> Candidate::deserialize_data(tl::CandidateDataRef broadc
     auto slot = static_cast<td::uint32>(block_broadcast.slot_);
     TRY_STATUS(set_check_leader(slot));
 
-    TRY_RESULT(candidate, deserialize_payload(block_broadcast.candidate_,
-                                              bus.config.max_block_size + bus.config.max_collated_data_size + 1024));
+    TRY_RESULT(decoded, deserialize_payload(block_broadcast.candidate_,
+                                            bus.config.max_block_size + bus.config.max_collated_data_size + 1024));
 
-    if (!candidate->src_.is_zero()) {
-      return td::Status::Error("src field of the candidate broadcast must be null");
-    }
-
-    if (candidate->data_.size() > bus.config.max_block_size ||
-        candidate->collated_data_.size() > bus.config.max_collated_data_size) {
-      return td::Status::Error(PSTRING() << "Too big candidate broadcast with data_size=" << candidate->data_.size()
-                                         << ", collated_data_size=" << candidate->collated_data_.size());
+    if (decoded.data.data.size() > bus.config.max_block_size ||
+        decoded.collated_data.size() > bus.config.max_collated_data_size) {
+      return td::Status::Error(PSTRING() << "Too big candidate broadcast with data_size=" << decoded.data.data.size()
+                                         << ", collated_data_size=" << decoded.collated_data.size());
     }
 
     BlockIdExt block_id{
-        BlockId{bus.shard, static_cast<BlockSeqno>(candidate->round_)},
-        candidate->root_hash_,
-        td::sha256_bits256(candidate->data_.as_slice()),
+        BlockId{bus.shard, decoded.block_seqno},
+        decoded.root_hash,
+        decoded.roots->block_file_hash,
     };
 
-    auto collated_file_hash = td::sha256_bits256(candidate->collated_data_.as_slice());
+    auto collated_file_hash = decoded.roots->collated_file_hash;
 
     Ed25519_PublicKey creator{leader.key.ed25519_value().raw()};
 
     BlockCandidate block{
-        creator, block_id, collated_file_hash, std::move(candidate->data_), std::move(candidate->collated_data_),
+        creator, block_id, collated_file_hash, std::move(decoded.data.data), std::move(decoded.collated_data),
     };
 
     auto parent = CandidateId::tl_to_parent_id(block_broadcast.parent_);
@@ -236,6 +234,8 @@ td::Result<CandidateRef> Candidate::deserialize_data(tl::CandidateDataRef broadc
         .block = std::move(block),
         .signature = std::move(block_broadcast.signature_),
         .hash_builder = hash_builder,
+        .boc_hashes = std::move(decoded.data.boc_hashes),
+        .roots = std::move(decoded.roots),
     };
   };
 
@@ -256,7 +256,7 @@ td::Result<CandidateRef> Candidate::deserialize_data(tl::CandidateDataRef broadc
   }
 
   return td::make_ref<Candidate>(id, parsed.parent_id, leader.idx, std::move(parsed.block), std::move(parsed.signature),
-                                 std::move(delegation));
+                                 std::move(delegation), std::move(parsed.boc_hashes), std::move(parsed.roots));
 }
 
 BlockIdExt Candidate::block_id() const {
@@ -279,12 +279,15 @@ tl::CandidateDataRef Candidate::to_data_tl() const {
                                        signature.clone());
   };
   auto block_fn = [&](const BlockCandidate& candidate) -> tl::CandidateDataRef {
-    auto candidate_tl = create_tl_object<ton_api::validatorSession_candidate>(
-        td::Bits256{}, candidate.id.seqno(), candidate.id.root_hash, candidate.data.clone(),
-        candidate.collated_data.clone());
-
-    return create_tl_object<tl::block>(id.slot, CandidateId::parent_id_to_tl(parent_id),
-                                       serialize_payload(candidate_tl).move_as_ok(), signature.clone());
+    return create_tl_object<tl::block>(
+        id.slot, CandidateId::parent_id_to_tl(parent_id),
+        serialize_payload(DeserializedPayload{.block_seqno = candidate.id.seqno(),
+                                              .root_hash = candidate.id.root_hash,
+                                              .data = block_data_with_hashes(),
+                                              .collated_data = candidate.collated_data.clone(),
+                                              .roots = roots})
+            .move_as_ok(),
+        signature.clone());
   };
   return std::visit(td::overloaded(empty_fn, block_fn), block);
 }
@@ -309,6 +312,18 @@ adnl::AdnlNodeIdShort Candidate::collated_by(const Bus& bus) const {
     return adnl::AdnlNodeIdShort{delegation->collator_key.compute_short_id()};
   }
   return leader.get_using(bus).adnl_id;
+}
+
+block::BlockDataWithHashes Candidate::block_data_with_hashes() const {
+  CHECK(!is_empty());
+  return block::BlockDataWithHashes{.data = std::get<BlockCandidate>(block).data.clone(),
+                                    .boc_hashes = boc_hashes.clone()};
+}
+
+td::Result<Ref<BlockData>> Candidate::create_block() const {
+  TRY_BOOL_MSG(!is_empty(), "candidate is empty");
+  return validator::create_block(block_id(), block_data_with_hashes(),
+                                 roots.not_null() ? roots->block_root : td::Ref<vm::Cell>{});
 }
 
 stats::Event::Event() : ts_(td::Clocks::system()), monotonic_ts_(td::Timestamp::now().at()) {

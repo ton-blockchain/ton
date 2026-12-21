@@ -50,6 +50,7 @@ struct BlockHandleImpl : public BlockHandleInterface {
     dbf_inited_lt = 0x2000,
     dbf_inited_ts = 0x4000,
     dbf_inited_is_key_block = 0x8000,
+    dbf_stored_boc_hashes = 0x10000,
     dbf_inited_state = 0x20000,
     dbf_inited_signatures = 0x40000,
     dbf_inited_state_boc = 0x100000,
@@ -150,6 +151,9 @@ struct BlockHandleImpl : public BlockHandleInterface {
   }
   bool inited_signatures() const override {
     return flags_.load(std::memory_order_consume) & Flags::dbf_inited_signatures;
+  }
+  bool stored_boc_hashes() const override {
+    return flags_.load(std::memory_order_consume) & Flags::dbf_stored_boc_hashes;
   }
   bool inited_split_after() const override {
     return flags_.load(std::memory_order_consume) & Flags::dbf_inited_split_after;
@@ -338,6 +342,13 @@ struct BlockHandleImpl : public BlockHandleInterface {
     if (!inited_signatures()) {
       lock();
       flags_ |= Flags::dbf_inited_signatures;
+      unlock();
+    }
+  }
+  void set_stored_boc_hashes() override {
+    if (!stored_boc_hashes()) {
+      lock();
+      flags_ |= Flags::dbf_stored_boc_hashes;
       unlock();
     }
   }

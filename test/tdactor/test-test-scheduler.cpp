@@ -142,6 +142,32 @@ TEST(TestScheduler, SendClosure) {
   });
 }
 
+TEST(TestScheduler, AskDispatch) {
+  struct Worker : Actor {
+    Task<int> double_value(int value) {
+      co_return value * 2;
+    }
+  };
+
+  TestScheduler ts;
+  ts.run([&]() -> Task<Unit> {
+    // Match the control coroutine's poll context so the idle worker can run inline.
+    auto worker = create_actor<Worker>(ActorOptions().with_name("worker").with_poll());
+    co_await ts.wait_sync_work();
+
+    auto immediate = ask_immediate(worker, &Worker::double_value, 8);
+    EXPECT(immediate.await_ready());
+    auto immediate_result = co_await std::move(immediate).wrap();
+    EXPECT_EQ(immediate_result.ok(), 16);
+
+    auto delayed = ask(worker, &Worker::double_value, 8);
+    EXPECT(!delayed.await_ready());
+    auto delayed_result = co_await std::move(delayed).wrap();
+    EXPECT_EQ(delayed_result.ok(), 16);
+    co_return {};
+  });
+}
+
 TEST(TestScheduler, CoroSleep) {
   static bool woke_up = false;
   woke_up = false;

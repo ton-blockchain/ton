@@ -33,6 +33,7 @@
 #include "ton/ton-io.hpp"
 #include "ton/ton-shard.h"
 #include "vm/boc.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/db/StaticBagOfCellsDb.h"
 #include "vm/dict.h"
 
@@ -40,6 +41,7 @@
 #include "fabric.h"
 #include "storage-stat-cache.hpp"
 #include "top-shard-descr.hpp"
+#include "transaction.h"
 
 #define FAIL_UNLESS_MSG(condition, msg) \
   if (!(condition)) {                   \
@@ -896,6 +898,8 @@ bool Collator::unpack_last_mc_state() {
   store_dispatch_queue_balance_ = global_version_ >= 16;
   full_collated_data_ = config_->has_capability(capFullCollatedData) || params_.collator_opts->force_full_collated_data;
   LOG(DEBUG) << "full_collated_data is " << full_collated_data_;
+  compact_merkle_update_ = global_version_ >= 19;
+  serialize_mode_23_ = (global_version_ >= 19);
   shard_conf_ = std::make_unique<block::ShardConfig>(*config_);
   prev_key_block_exists_ = config_->get_last_key_block(prev_key_block_, prev_key_block_lt_);
   if (prev_key_block_exists_) {
@@ -1132,7 +1136,7 @@ void Collator::got_neighbor_msg_queue(unsigned i, Ref<OutMsgQueueProof> res) {
     state_root = neighbor_proof_builders_.back().second.root();
     if (full_collated_data_ && !block_id.is_masterchain()) {
       neighbor_proof_builders_.back().second.set_cell_load_callback(
-          [&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+          [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
     }
   }
   auto state = ShardStateQ::fetch(block_id, {}, state_root);
@@ -1253,7 +1257,8 @@ bool Collator::unpack_merge_last_state() {
   // 1. prepare for creating a MerkleUpdate based on previous state
   state_usage_tree_ = std::make_shared<vm::CellUsageTree>(prev_state_root_pure_);
   if (full_collated_data_ && !is_masterchain()) {
-    state_usage_tree_->set_cell_load_callback([&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+    state_usage_tree_->set_cell_load_callback(
+        [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
   }
   prev_state_root_ = vm::UsageCell::create(prev_state_root_pure_, state_usage_tree_->root_ptr());
   // 2. extract back slightly virtualized roots of the two original states
@@ -1300,7 +1305,8 @@ bool Collator::unpack_last_state() {
   // prepare for creating a MerkleUpdate based on previous state
   state_usage_tree_ = std::make_shared<vm::CellUsageTree>(prev_state_root_pure_);
   if (full_collated_data_ && !is_masterchain()) {
-    state_usage_tree_->set_cell_load_callback([&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+    state_usage_tree_->set_cell_load_callback(
+        [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
   }
   prev_state_root_ = vm::UsageCell::create(prev_state_root_pure_, state_usage_tree_->root_ptr());
   // unpack previous state
@@ -1368,7 +1374,7 @@ bool Collator::split_last_state(block::ShardState& ss) {
 /**
  * Imports the shard state data into the Collator object.
  *
- * SETS: account_dict = account_dict_estimator_, shard_libraries_, mc_state_extra
+ * SETS: account_dict, old_account_dict, shard_libraries_, mc_state_extra
  *    total_balance_ = old_total_balance_, total_validator_fees_
  * SETS: overload_history_, underload_history_
  * SETS: prev_state_utime_, prev_state_lt_, prev_vert_seqno_
@@ -1382,7 +1388,6 @@ bool Collator::import_shard_state_data(block::ShardState& ss) {
   account_dict = std::move(ss.account_dict_);
   old_account_dict =
       std::make_unique<vm::AugmentedDictionary>(account_dict->get_root(), 256, block::tlb::aug_ShardAccounts);
-  account_dict_estimator_ = std::make_unique<vm::AugmentedDictionary>(*account_dict);
   shard_libraries_ = std::move(ss.shard_libraries_);
   mc_state_extra_ = std::move(ss.mc_state_extra_);
   overload_history_ = ss.overload_history_;
@@ -1700,6 +1705,7 @@ bool Collator::check_this_shard_mc_info() {
       auto tmp_now = std::max<td::uint32>(config_->utime, (unsigned)std::time(nullptr));
       if (shard_splitting_enabled && tmp_now >= left->fsm_utime() && tmp_now + 13 < left->fsm_utime_end()) {
         now_upper_limit_ = left->fsm_utime_end() - 11;  // ultimate value of now_ must be at most now_upper_limit_
+        now_lower_limit_ = left->fsm_utime();
         before_split_ = true;
         LOG(INFO) << "BEFORE_SPLIT set for the new block of shard " << shard_;
       }
@@ -1787,6 +1793,7 @@ bool Collator::init_block_limits() {
   block_limits_->usage_tree = state_usage_tree_.get();
   block_limit_status_ = std::make_unique<block::BlockLimitStatus>(*block_limits_);
   block_limit_status_->collated_data_size_estimate = collated_data_stat.estimate_proof_size();
+  block_limit_status_->compact_merkle_update = compact_merkle_update_;
   return true;
 }
 
@@ -2228,7 +2235,8 @@ bool Collator::init_utime() {
 
   auto prev = std::max<td::uint32>(config_->utime, prev_now_);
   double now = params_.utime ? params_.utime.value() : td::Clocks::system();
-  now_ms_ = std::max((td::uint64)(prev + (allow_same_timestamp_ ? 0 : 1)) * 1000, (td::uint64)(now * 1000));
+  now_ms_ = std::max({(td::uint64)(prev + (allow_same_timestamp_ ? 0 : 1)) * 1000, (td::uint64)(now * 1000),
+                      (td::uint64)now_lower_limit_ * 1000});
   now_ = (UnixTime)(now_ms_ / 1000);
   if (now_ > now_upper_limit_) {
     return fatal_error(
@@ -2501,6 +2509,10 @@ td::actor::Task<> Collator::do_collate_inner() {
     co_await process_external_and_new_messages();
   }
   auto post_ext_token = perf_log_.start_action("post_ext_processing");
+  // All InMsg descriptors are collected; tock outputs below are only enqueued.
+  if (!flush_in_msg_descriptors()) {
+    co_return td::Status::Error("cannot build final InMsgDescr");
+  }
   if (before_split_) {
     // 7. split prepare / split install
     LOG(DEBUG) << "create split prepare/install transactions (NOT IMPLEMENTED YET)";
@@ -2520,6 +2532,10 @@ td::actor::Task<> Collator::do_collate_inner() {
     if (!process_new_messages(enqueue_only)) {
       co_return td::Status::Error("cannot process newly-generated outbound messages");
     }
+  }
+  // All OutMsg descriptors, including tock outputs, are collected.
+  if (!flush_out_msg_descriptors()) {
+    co_return td::Status::Error("cannot build final OutMsgDescr");
   }
   // 10. check block overload/underload
   LOG(DEBUG) << "check block overload/underload";
@@ -2682,7 +2698,7 @@ bool Collator::out_msg_queue_cleanup() {
                                 << enq_msg_descr.hash_.to_hex() << ") by inserting a msg_export_deq record");
           return false;
         }
-        register_out_msg_queue_op();
+        FAIL_UNLESS(register_out_msg_queue_op());
         if (!block_limit_status_->fits(block::ParamLimits::cl_normal)) {
           block_full_ = true;
           block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
@@ -2753,7 +2769,7 @@ bool Collator::out_msg_queue_cleanup() {
                                          << "," << enq_msg_descr.hash_.to_hex()
                                          << ") by inserting a msg_export_deq record");
           }
-          register_out_msg_queue_op();
+          FAIL_UNLESS(register_out_msg_queue_op());
           if (!block_limit_status_->fits(block::ParamLimits::cl_normal)) {
             block_full_ = true;
             block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
@@ -2879,7 +2895,8 @@ bool Collator::init_account_storage_dict(block::Account& account) {
       }
     }
     dict.mpb = vm::MerkleProofBuilder(std::move(dict_root));
-    dict.mpb.set_cell_load_callback([&](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+    dict.mpb.set_cell_load_callback(
+        [&](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
   }
   auto S = account.init_account_storage_stat(dict.mpb.root());
   if (S.is_error()) {
@@ -2916,7 +2933,7 @@ td::Result<block::Account*> Collator::make_account(td::ConstBitPtr addr, bool fo
   if (found) {
     return found;
   }
-  auto dict_entry = account_dict->lookup_extra(addr, 256);
+  auto dict_entry = old_account_dict->lookup_extra(addr, 256);
   if (dict_entry.first.is_null()) {
     if (!force_create) {
       return nullptr;
@@ -3125,72 +3142,36 @@ bool Collator::process_account_storage_dict(block::Account& account) {
  */
 bool Collator::combine_account_transactions() {
   vm::AugmentedDictionary dict{256, block::tlb::aug_ShardAccountBlocks};
+  std::vector<std::pair<td::ConstBitPtr, Ref<vm::CellBuilder>>> account_blocks, account_updates;
+  account_blocks.reserve(accounts.size());
   for (auto& z : accounts) {
     block::Account& acc = *(z.second);
     FAIL_UNLESS(acc.addr == z.first);
     if (!acc.transactions.empty()) {
       // have transactions for this account
-      vm::CellBuilder cb;
-      if (!acc.create_account_block(cb)) {
+      auto block_cb = td::make_ref<vm::CellBuilder>();
+      if (!acc.create_account_block(block_cb.write())) {
         return fatal_error("cannot create AccountBlock for account "s + z.first.to_hex());
       }
-      auto cell = cb.finalize();
-      auto csr = vm::load_cell_slice_ref(cell);
-      if (verbosity > 2) {
-        FLOG(INFO) {
-          sb << "new AccountBlock for " << z.first.to_hex() << ": ";
-          block::gen::t_AccountBlock.print_ref(sb, cell);
-          csr->print_rec(sb);
-        };
-      }
-      if (!dict.set(z.first, csr, vm::Dictionary::SetMode::Add)) {
-        return fatal_error(std::string{"new AccountBlock for "} + z.first.to_hex() +
-                           " could not be added to ShardAccountBlocks");
-      }
-      // update account_dict
-      if (acc.total_state->get_hash() != acc.orig_total_state->get_hash()) {
-        // account changed
-        if (acc.orig_status == block::Account::acc_nonexist) {
-          // account created
-          FAIL_UNLESS(acc.status != block::Account::acc_nonexist);
-          vm::CellBuilder cb;
-          if (!(cb.store_ref_bool(acc.total_state)             // account_descr$_ account:^Account
-                && cb.store_bits_bool(acc.last_trans_hash_)    // last_trans_hash:bits256
-                && cb.store_long_bool(acc.last_trans_lt_, 64)  // last_trans_lt:uint64
-                && account_dict->set_builder(acc.addr, cb, vm::Dictionary::SetMode::Add))) {
-            return fatal_error(std::string{"cannot add newly-created account "} + acc.addr.to_hex() +
-                               " into ShardAccounts");
-          }
-        } else if (acc.status == block::Account::acc_nonexist) {
-          // account deleted
-          if (verbosity > 2) {
-            FLOG(INFO) {
-              sb << "deleting account " << acc.addr.to_hex() << " with empty new value ";
-              block::gen::t_Account.print_ref(sb, acc.total_state);
-            };
-          }
-          if (account_dict->lookup_delete(acc.addr).is_null()) {
-            return fatal_error(std::string{"cannot delete account "} + acc.addr.to_hex() + " from ShardAccounts");
+      account_blocks.emplace_back(z.first.bits(), std::move(block_cb));
+      const bool updated = account_dict_updated_accounts_.contains(acc.addr);
+      // account_dict contains the first changed state of each updated account.
+      // So we apply remaining account updates.
+      if (acc.transactions.size() > 1 || !updated) {
+        if (acc.status == block::Account::acc_nonexist) {
+          if (account_dict->lookup(acc.addr).not_null()) {
+            account_updates.emplace_back(z.first.bits(), Ref<vm::CellBuilder>{});
           }
         } else {
-          // existing account modified
-          if (verbosity > 4) {
-            FLOG(INFO) {
-              sb << "modifying account " << acc.addr.to_hex() << " to ";
-              block::gen::t_Account.print_ref(sb, acc.total_state);
-            };
+          auto account_cb = td::make_ref<vm::CellBuilder>();
+          auto& cb = account_cb.write();
+          if (!(cb.store_ref_bool(acc.total_state)                 // account_descr$_ account:^Account
+                && cb.store_bits_bool(acc.last_trans_hash_)        // last_trans_hash:bits256
+                && cb.store_long_bool(acc.last_trans_lt_, 64))) {  // last_trans_lt:uint64
+            return fatal_error("cannot serialize final ShardAccount for "s + acc.addr.to_hex());
           }
-          if (!(cb.store_ref_bool(acc.total_state)             // account_descr$_ account:^Account
-                && cb.store_bits_bool(acc.last_trans_hash_)    // last_trans_hash:bits256
-                && cb.store_long_bool(acc.last_trans_lt_, 64)  // last_trans_lt:uint64
-                && account_dict->set_builder(acc.addr, cb, vm::Dictionary::SetMode::Replace))) {
-            return fatal_error(std::string{"cannot modify existing account "} + acc.addr.to_hex() +
-                               " in ShardAccounts");
-          }
+          account_updates.emplace_back(z.first.bits(), std::move(account_cb));
         }
-      }
-      if (!process_account_storage_dict(acc)) {
-        return false;
       }
     } else {
       if (acc.total_state->get_hash() != acc.orig_total_state->get_hash()) {
@@ -3199,7 +3180,18 @@ bool Collator::combine_account_transactions() {
       }
     }
   }
+  if (!account_dict->multiset(account_updates)) {
+    return fatal_error("cannot update final ShardAccounts");
+  }
+  for (auto& [_, acc] : accounts) {
+    if (!acc->transactions.empty() && !process_account_storage_dict(*acc)) {
+      return false;
+    }
+  }
   vm::CellBuilder cb;
+  if (!dict.multiset(account_blocks, vm::Dictionary::SetMode::Add)) {
+    return fatal_error("cannot build ShardAccountBlocks");
+  }
   if (!(cb.append_cellslice_bool(std::move(dict).extract_root()) && cb.finalize_to(shard_account_blocks_))) {
     return fatal_error("cannot serialize ShardAccountBlocks");
   }
@@ -3353,8 +3345,8 @@ bool Collator::create_ticktock_transaction(const ton::StdSmcAddress& smc_addr, t
     return fatal_error(
         td::Status::Error(-666, std::string{"cannot commit new transaction for smart contract "} + smc_addr.to_hex()));
   }
-  if (!update_account_dict_estimation(*trans)) {
-    return fatal_error(-666, "cannot update account dict size estimation");
+  if (!update_account_dict(*trans)) {
+    return fatal_error(-666, "cannot update account dictionary and size estimate");
   }
   update_account_storage_dict_info(*trans);
   FAIL_UNLESS(update_max_lt(acc->last_trans_end_lt_));
@@ -3457,8 +3449,8 @@ Ref<vm::Cell> Collator::create_ordinary_transaction(Ref<vm::Cell> msg_root,
     fatal_error("cannot commit new transaction for smart contract "s + addr.to_hex());
     return {};
   }
-  if (!update_account_dict_estimation(*trans)) {
-    fatal_error("cannot update account dict size estimation");
+  if (!update_account_dict(*trans)) {
+    fatal_error("cannot update account dictionary and size estimate");
     return {};
   }
   update_account_storage_dict_info(*trans);
@@ -4446,10 +4438,8 @@ td::actor::Task<bool> Collator::process_inbound_external_messages() {
     if (r == 0) {
       bad_ext_msgs_.emplace_back(ext_msg_ref->hash_norm());
     }
-    if (r > 0) {
-      full = !block_limit_status_->fits(block::ParamLimits::cl_soft);
-      block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
-    }
+    full = !block_limit_status_->fits(block::ParamLimits::cl_soft);
+    block_limit_class_ = std::max(block_limit_class_, block_limit_status_->classify());
   }
   co_return true;
 }
@@ -4649,7 +4639,7 @@ bool Collator::process_dispatch_queue() {
     if (iter == 0) {
       have_unprocessed_account_dispatch_queue_ = false;
     }
-    register_dispatch_queue_op(true);
+    FAIL_UNLESS(register_dispatch_queue_op(true));
   }
   return true;
 }
@@ -4674,7 +4664,7 @@ bool Collator::process_deferred_message(Ref<vm::CellSlice> enq_msg, StdSmcAddres
     return fatal_error(PSTRING() << "failed to delete message from DispatchQueue: address=" << src_addr.to_hex()
                                  << ", lt=" << lt);
   }
-  register_dispatch_queue_op();
+  FAIL_UNLESS(register_dispatch_queue_op());
   ++sender_generated_messages_count_[src_addr];
 
   LogicalTime enqueued_lt = 0;
@@ -4805,9 +4795,27 @@ bool Collator::insert_in_msg(Ref<vm::Cell> in_msg) {
     }
     msg = cs2.prefetch_ref();  // use hash of (Message Any)
   }
+  auto value = td::make_ref<vm::CellBuilder>();
+  if (!value.write().append_cellslice_bool(cs)) {
+    return fatal_error("cannot add an InMsg into InMsgDescr dictionary");
+  }
+  pending_in_msg_descriptors_.emplace_back(td::Bits256{msg->get_hash().bits()}, std::move(value));
+  block_limit_status_->pending_msg_descrs++;
+  return block_limit_status_->add_cell(std::move(in_msg));
+}
+
+bool Collator::flush_in_msg_descriptors() {
+  if (pending_in_msg_descriptors_.empty()) {
+    return true;
+  }
+  std::vector<std::pair<td::ConstBitPtr, Ref<vm::CellBuilder>>> updates;
+  updates.reserve(pending_in_msg_descriptors_.size());
+  for (const auto& [key, value] : pending_in_msg_descriptors_) {
+    updates.emplace_back(key.bits(), value);
+  }
   bool ok;
   try {
-    ok = in_msg_dict->set(msg->get_hash().bits(), 256, cs, vm::Dictionary::SetMode::Add);
+    ok = in_msg_dict->multiset(updates, vm::Dictionary::SetMode::Add);
   } catch (vm::VmError&) {
     LOG(ERROR) << "cannot add an InMsg into InMsgDescr dictionary!";
     ok = false;
@@ -4815,9 +4823,9 @@ bool Collator::insert_in_msg(Ref<vm::Cell> in_msg) {
   if (!ok) {
     return fatal_error("cannot add an InMsg into InMsgDescr dictionary");
   }
-  ++in_descr_cnt_;
-  return block_limit_status_->add_cell(std::move(in_msg)) &&
-         ((in_descr_cnt_ & 63) || block_limit_status_->add_cell(in_msg_dict->get_root_cell()));
+  block_limit_status_->pending_msg_descrs -= pending_in_msg_descriptors_.size();
+  pending_in_msg_descriptors_.clear();
+  return block_limit_status_->add_cell(in_msg_dict->get_root_cell());
 }
 
 /**
@@ -4860,9 +4868,28 @@ bool Collator::insert_out_msg(Ref<vm::Cell> out_msg) {
  * @returns True if the insertion was successful, false otherwise.
  */
 bool Collator::insert_out_msg(Ref<vm::Cell> out_msg, td::ConstBitPtr msg_hash) {
+  auto value = td::make_ref<vm::CellBuilder>();
+  if (!value.write().append_cellslice_bool(load_cell_slice(out_msg))) {
+    LOG(ERROR) << "cannot add an OutMsg into OutMsgDescr dictionary!";
+    return false;
+  }
+  pending_out_msg_descriptors_.emplace_back(td::Bits256{msg_hash}, std::move(value));
+  block_limit_status_->pending_msg_descrs++;
+  return block_limit_status_->add_cell(std::move(out_msg));
+}
+
+bool Collator::flush_out_msg_descriptors() {
+  if (pending_out_msg_descriptors_.empty()) {
+    return true;
+  }
+  std::vector<std::pair<td::ConstBitPtr, Ref<vm::CellBuilder>>> updates;
+  updates.reserve(pending_out_msg_descriptors_.size());
+  for (const auto& [key, value] : pending_out_msg_descriptors_) {
+    updates.emplace_back(key.bits(), value);
+  }
   bool ok;
   try {
-    ok = out_msg_dict->set(msg_hash, 256, load_cell_slice(out_msg), vm::Dictionary::SetMode::Add);
+    ok = out_msg_dict->multiset(updates, vm::Dictionary::SetMode::Add);
   } catch (vm::VmError&) {
     ok = false;
   }
@@ -4870,9 +4897,9 @@ bool Collator::insert_out_msg(Ref<vm::Cell> out_msg, td::ConstBitPtr msg_hash) {
     LOG(ERROR) << "cannot add an OutMsg into OutMsgDescr dictionary!";
     return false;
   }
-  ++out_descr_cnt_;
-  return block_limit_status_->add_cell(std::move(out_msg)) &&
-         ((out_descr_cnt_ & 63) || block_limit_status_->add_cell(out_msg_dict->get_root_cell()));
+  block_limit_status_->pending_msg_descrs -= pending_out_msg_descriptors_.size();
+  pending_out_msg_descriptors_.clear();
+  return block_limit_status_->add_cell(out_msg_dict->get_root_cell());
 }
 
 /**
@@ -5900,34 +5927,34 @@ bool Collator::register_dispatch_queue_op(bool force) {
 }
 
 /**
- * Update size estimation for the account dictionary.
+ * Stores each account's first changed state in ShardAccounts and estimates its proof size.
+ * Other changes are applied in combine_account_transactions.
  * This is required to count the depth of the ShardAccounts dictionary in the block size estimation.
- * account_dict_estimator_ is used for block limits only.
  *
  * @param trans Newly-created transaction.
  *
  * @returns True on success, false otherwise.
  */
-bool Collator::update_account_dict_estimation(const block::transaction::Transaction& trans) {
+bool Collator::update_account_dict(const block::transaction::Transaction& trans) {
   const block::Account& acc = trans.account;
   if (acc.orig_total_state->get_hash() != acc.total_state->get_hash() &&
-      account_dict_estimator_added_accounts_.insert(acc.addr).second) {
+      account_dict_updated_accounts_.insert(acc.addr).second) {
     // see combine_account_transactions
     if (acc.status == block::Account::acc_nonexist) {
-      account_dict_estimator_->lookup_delete(acc.addr);
+      account_dict->lookup_delete(acc.addr);
     } else {
       vm::CellBuilder cb;
       if (!(cb.store_ref_bool(acc.total_state)             // account_descr$_ account:^Account
             && cb.store_bits_bool(acc.last_trans_hash_)    // last_trans_hash:bits256
             && cb.store_long_bool(acc.last_trans_lt_, 64)  // last_trans_lt:uint64
-            && account_dict_estimator_->set_builder(acc.addr, cb))) {
+            && account_dict->set_builder(acc.addr, cb))) {
         return false;
       }
     }
   }
   ++account_dict_ops_;
   if (!(account_dict_ops_ & 15)) {
-    return block_limit_status_->add_proof(account_dict_estimator_->get_root_cell());
+    return block_limit_status_->add_proof(account_dict->get_root_cell());
   }
   return true;
 }
@@ -5997,9 +6024,14 @@ bool Collator::create_shard_state() {
     };
   }
   LOG(INFO) << "creating Merkle update for the ShardState";
-  auto r_state_update = vm::MerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
+  td::Result<Ref<vm::Cell>> r_state_update;
+  if (compact_merkle_update_) {
+    r_state_update = vm::CompactMerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
+  } else {
+    r_state_update = vm::MerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
+  }
   if (r_state_update.is_error()) {
-    return fatal_error("cannot create Merkle update for ShardState");
+    return fatal_error(r_state_update.move_as_error_prefix("cannot create Merkle update for ShardState: "));
   }
   state_update = r_state_update.move_as_ok();
   if (verbosity > 2) {
@@ -6010,7 +6042,7 @@ bool Collator::create_shard_state() {
     };
   }
   LOG(INFO) << "updating block profile statistics";
-  block_limit_status_->add_proof(state_root);
+  FAIL_UNLESS(block_limit_status_->add_proof(state_root));
   LOG(INFO) << "new ShardState and corresponding Merkle update created";
   return true;
 }
@@ -6164,7 +6196,9 @@ bool Collator::create_block_info(Ref<vm::Cell>& block_info) {
          && cb.store_bool_bool(want_merge_)                         // want_merge:Bool
          && cb.store_bool_bool(is_key_block_)                       // key_block:Bool
          && cb.store_bool_bool(params_.is_hardfork)                 // vert_seqno_incr:(## 1)
-         && cb.store_long_bool((int)report_version_, 8)             // flags:(## 8)
+         && cb.store_long_bool(0, 6)                                // flags:(## 8)
+         && cb.store_bool_bool(serialize_mode_23_)                  //   flags.1 : serialize_mode_23
+         && cb.store_bool_bool(report_version_)                     //   flags.0 : has_gen_software
          && cb.store_long_bool(new_block_seqno, 32)                 // seq_no:#
          && cb.store_long_bool(vert_seqno_, 32)                     // vert_seq_no:#
          && block::ShardId{shard_}.serialize(cb)                    // shard:ShardIdent
@@ -6332,7 +6366,7 @@ bool Collator::create_block() {
         && cb.store_ref_bool(block_info)       // info:^BlockInfo
         && value_flow_.store(cb2)              // value_flow:^ValueFlow
         && cb.store_ref_bool(cb2.finalize())   // ...
-        && cb.store_ref_bool(state_update)     // state_update:^(MERKLE_UPDATE ShardState)
+        && cb.store_ref_bool(state_update)     // state_update:^(MERKLE_UPDATE/CompactMerkleUpdate ShardState)
         && cb.store_ref_bool(extra)            // extra:^BlockExtra
         && cb.finalize_to(new_block))) {       // = Block
     return fatal_error("cannot create new Block");
@@ -6343,14 +6377,6 @@ bool Collator::create_block() {
       block::gen::t_Block.print_ref(sb, new_block);
       vm::load_cell_slice(new_block).print_rec(sb);
     };
-  }
-  {
-    auto tlb_cache = tlb::TLB::ValidateCache::create_for_type(&block::gen::t_Transaction);
-    tlb::TLB::ValidateCache::Guard guard(&tlb_cache);
-    LOG(INFO) << "verifying new Block";
-    if (!block::gen::t_Block.validate_ref(10000000, new_block)) {
-      return fatal_error("new Block failed to pass automatic validity tests");
-    }
   }
   LOG(INFO) << "new Block created";
   return true;
@@ -6636,18 +6662,13 @@ bool Collator::create_block_candidate() {
   auto consensus_config = config_->get_new_consensus_config(workchain());
   // 1. serialize block
   LOG(INFO) << "serializing new Block";
-  vm::BagOfCells boc;
-  boc.set_root(new_block);
-  auto res = boc.import_cells();
-  if (res.is_error()) {
-    return fatal_error(res.move_as_error());
-  }
-  auto blk_res = boc.serialize_to_slice(31);
+  auto blk_res = block::serialize_block_with_hashes(new_block);
   if (blk_res.is_error()) {
     LOG(ERROR) << "cannot serialize block";
     return fatal_error(blk_res.move_as_error());
   }
-  auto blk_slice = blk_res.move_as_ok();
+  auto blk_slice = std::move(blk_res.ok_ref().data);
+  block_boc_hashes_ = std::move(blk_res.ok_ref().boc_hashes);
   // 2. serialize collated data
   td::BufferSlice cdata_slice;
   if (collated_roots_.empty()) {
@@ -6655,7 +6676,7 @@ bool Collator::create_block_candidate() {
   } else {
     vm::BagOfCells boc_collated;
     boc_collated.set_roots(collated_roots_);
-    res = boc_collated.import_cells();
+    auto res = boc_collated.import_cells();
     if (res.is_error()) {
       return fatal_error(res.move_as_error());
     }
@@ -6723,6 +6744,7 @@ void Collator::return_block_candidate() {
       .candidate = block_candidate->clone(),
       .collated_at_monotonic = td::Timestamp::now().at(),
       .processed_external_messages = processed_external_messages_,
+      .boc_hashes = block_boc_hashes_.clone(),
   });
   busy_ = false;
   stop();
@@ -6868,12 +6890,13 @@ void Collator::finalize_stats() {
  * In this case, loaded cell is stored in a separate StorageStat for the storage dict of the account (if it exists).
  *
  * @param loaded_cell Loaded cell
+ * @param repeat_callback Set to true if callback should be repeated when the same tree node is loaded again
  */
-void Collator::on_cell_loaded(const vm::LoadedCell& loaded_cell) {
+void Collator::on_cell_loaded(const vm::LoadedCell& loaded_cell, bool& repeat_callback) {
   auto context = block::StorageStatCalculationContext::get();
-  vm::ProofStorageStat* stat = (context && context->calculating_storage_stat() && current_tx_storage_dict_
-                                    ? &current_tx_storage_dict_->proof_stat
-                                    : &collated_data_stat);
+  bool is_storage_stat_context = context && context->calculating_storage_stat() && current_tx_storage_dict_;
+  vm::ProofStorageStat* stat = is_storage_stat_context ? &current_tx_storage_dict_->proof_stat : &collated_data_stat;
+  repeat_callback = is_storage_stat_context;
   if (block_limit_status_) {
     block_limit_status_->collated_data_size_estimate -= stat->estimate_proof_size();
   }

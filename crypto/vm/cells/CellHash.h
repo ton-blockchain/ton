@@ -20,6 +20,7 @@
 #include <array>
 
 #include "common/bitstring.h"
+#include "td/utils/SipHash.h"
 #include "td/utils/as.h"
 #include "vm/cells/CellTraits.h"
 namespace td {
@@ -35,6 +36,9 @@ struct CellHash {
   }
   td::Slice as_slice() const {
     return td::Slice(hash_.data(), hash_.size());
+  }
+  friend td::Slice table_hash_bytes(const CellHash& hash) {
+    return hash.as_slice();
   }
   td::MutableSlice as_slice() {
     return td::MutableSlice(hash_.data(), hash_.size());
@@ -83,8 +87,7 @@ struct CellHash {
 }  // namespace vm
 
 inline size_t cell_hash_slice_hash(td::Slice hash) {
-  // use offset 8, because in db keys are grouped by first bytes.
-  return td::as<size_t>(hash.substr(8, 8).ubegin());
+  return td::sip_hash13(hash);
 }
 namespace std {
 template <>

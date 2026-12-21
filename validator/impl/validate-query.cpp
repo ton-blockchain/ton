@@ -29,6 +29,7 @@
 #include "ton/ton-io.hpp"
 #include "ton/ton-tl.hpp"
 #include "vm/boc.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 #include "vm/cells/MerkleUpdate.h"
 
@@ -94,12 +95,15 @@ ValidateQuery::ValidateQuery(BlockCandidate candidate, ValidateParams params,
     , local_validator_id_(params.local_validator_id)
     , manager(manager)
     , timeout(timeout)
+    , cancellation_token_(std::move(params.cancellation_token))
     , main_promise(std::move(promise))
     , is_fake_(params.is_fake)
+    , full_collated_data_(params.require_full_collated_data)
     , parallel_accounts_validation_(params.parallel_validation)
     , shard_pfx_(shard_.shard)
     , shard_pfx_len_(ton::shard_prefix_length(shard_))
     , preloaded_prev_block_state_roots_(std::move(params.prev_block_state_roots))
+    , candidate_roots_(std::move(params.candidate_roots))
     , perf_timer_("validateblock", 0.1, [manager](double duration) {
       send_closure(manager, &ValidatorManager::add_perf_timer_stat, "validateblock", duration);
     }) {
@@ -111,7 +115,12 @@ ValidateQuery::ValidateQuery(BlockCandidate candidate, ValidateParams params,
  */
 void ValidateQuery::alarm() {
   if (!parallel_accounts_validation_pending_) {
-    abort_query(td::Status::Error(ErrorCode::timeout, "timeout"));
+    check_running();
+  }
+  // alarm every 1s checks cancellation token
+  alarm_timestamp() = td::Timestamp::in(1.0);
+  if (!timeout.is_in_past()) {
+    alarm_timestamp().relax(timeout);
   }
 }
 
@@ -133,6 +142,9 @@ void ValidateQuery::abort_query(td::Status error) {
  * @returns False indicating that the validation failed.
  */
 bool ValidateQuery::reject_query(std::string error, td::BufferSlice reason) {
+  if (cancelled_) {
+    return false;
+  }
   error = error_ctx() + error;
   LOG(ERROR) << "REJECT: aborting validation of block candidate for " << shard_ << " : " << error;
   if (main_promise) {
@@ -171,6 +183,9 @@ bool ValidateQuery::reject_query(std::string err_msg, td::Status error, td::Buff
  * @returns False indicating that the validation failed.
  */
 bool ValidateQuery::soft_reject_query(std::string error, td::BufferSlice reason) {
+  if (cancelled_) {
+    return false;
+  }
   error = error_ctx() + error;
   LOG(ERROR) << "SOFT REJECT: aborting validation of block candidate for " << shard_ << " : " << error;
   if (main_promise) {
@@ -195,7 +210,10 @@ bool ValidateQuery::soft_reject_query(std::string error, td::BufferSlice reason)
  */
 bool ValidateQuery::fatal_error(td::Status error) {
   error.ensure_error();
-  LOG(ERROR) << "aborting validation of block candidate for " << shard_ << " : " << error.to_string();
+  if (error.code() == ErrorCode::cancelled && cancellation_token_) {
+    cancelled_ = true;
+  }
+  LOG_IF(ERROR, !cancelled_) << "aborting validation of block candidate for " << shard_ << " : " << error.to_string();
   if (main_promise) {
     stats_.comment = error.message().str();
     auto c = error.code();
@@ -259,6 +277,9 @@ td::actor::Task<> ValidateQuery::finish_query() {
       td::Timer timer;
       validate_global_balance_result_ = co_await validate_global_balance_future_.get().wrap();
       stats_.wait_validate_global_balance_time = timer.elapsed();
+      if (!check_running()) {
+        co_return {};
+      }
     }
     if (!finish_global_balance_check()) {
       co_return {};
@@ -294,9 +315,13 @@ td::actor::Task<> ValidateQuery::finish_query() {
 void ValidateQuery::start_up() {
   td::ScopedRealCpuTimer timer_total{stats_.work_time.total};
   LOG(WARNING) << "validate query for " << block_candidate.id << " started";
-  alarm_timestamp() = timeout;
+  alarm_timestamp() = td::Timestamp::in(1.0);
+  alarm_timestamp().relax(timeout);
   created_by_ = block_candidate.pubkey;
   stats_.parallel_accounts_validation = parallel_accounts_validation_;
+  if (!check_running()) {
+    return;
+  }
 
   REJECT_UNLESS_VOID(id_ == block_candidate.id);
   if (ShardIdFull(id_) != shard_) {
@@ -443,7 +468,9 @@ void ValidateQuery::start_up() {
 }
 
 void ValidateQuery::tear_down() {
-  record_stats();
+  if (!cancelled_) {
+    record_stats();
+  }
   cancellation_.cancel();
 }
 
@@ -485,21 +512,30 @@ void ValidateQuery::load_prev_states() {
  * @returns True if the block candidate was successfully unpacked, false otherwise.
  */
 bool ValidateQuery::unpack_block_candidate() {
-  vm::BagOfCells boc1;
+  auto roots = std::move(candidate_roots_);
   // 1. deserialize block itself
   FileHash fhash = block::compute_file_hash(block_candidate.data);
   if (fhash != id_.file_hash) {
     return reject_query(PSTRING() << "block candidate has invalid file hash: declared " << id_.file_hash.to_hex()
                                   << ", actual " << fhash.to_hex());
   }
-  auto res1 = boc1.deserialize(block_candidate.data);
-  if (res1.is_error()) {
-    return reject_query("cannot deserialize block", res1.move_as_error());
+  if (roots.not_null()) {
+    if (roots->block_file_hash != fhash) {
+      return reject_query(PSTRING() << "candidate roots have invalid block file hash: declared "
+                                    << roots->block_file_hash.to_hex() << ", actual " << fhash.to_hex());
+    }
+    block_root_ = roots->block_root;
+  } else {
+    vm::BagOfCells boc1;
+    auto res1 = boc1.deserialize(block_candidate.data);
+    if (res1.is_error()) {
+      return reject_query("cannot deserialize block", res1.move_as_error());
+    }
+    if (boc1.get_root_count() != 1) {
+      return reject_query("block BoC must contain exactly one root");
+    }
+    block_root_ = boc1.get_root_cell();
   }
-  if (boc1.get_root_count() != 1) {
-    return reject_query("block BoC must contain exactly one root");
-  }
-  block_root_ = boc1.get_root_cell();
   REJECT_UNLESS(block_root_.not_null());
   // 2. check that root_hash equals the announced one
   RootHash rhash{block_root_->get_hash().bits()};
@@ -525,11 +561,20 @@ bool ValidateQuery::unpack_block_candidate() {
   }
   // ...
   // 8. deserialize collated data
-  auto res2 = vm::std_boc_deserialize_multi(block_candidate.collated_data, vm::BagOfCells::default_max_roots, true);
-  if (res2.is_error()) {
-    return reject_query("cannot deserialize collated data", res2.move_as_error());
+  if (roots.not_null()) {
+    FileHash collated_fhash = block::compute_file_hash(block_candidate.collated_data);
+    if (roots->collated_file_hash != collated_fhash) {
+      return reject_query(PSTRING() << "candidate roots have invalid collated data file hash: declared "
+                                    << roots->collated_file_hash.to_hex() << ", actual " << collated_fhash.to_hex());
+    }
+    collated_roots_ = roots->collated_roots;
+  } else {
+    auto res2 = vm::std_boc_deserialize_multi(block_candidate.collated_data, vm::BagOfCells::default_max_roots, true);
+    if (res2.is_error()) {
+      return reject_query("cannot deserialize collated data", res2.move_as_error());
+    }
+    collated_roots_ = res2.move_as_ok();
   }
-  collated_roots_ = res2.move_as_ok();
   // 9. extract/classify collated data
   return extract_collated_data();
 }
@@ -578,15 +623,14 @@ bool ValidateQuery::init_parse() {
     return reject_query("shard mismatch in the block header");
   }
   state_update_ = blk.state_update;
-  vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-  if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-        && upd_cs.size_ext() == 0x20228)) {
-    return fatal_error("invalid Merkle update in block");
+  auto r_state_update = vm::AnyMerkleUpdate::unpack_validate_header(state_update_);
+  if (r_state_update.is_error()) {
+    return reject_query("invalid Merkle update in block: ", r_state_update.move_as_error());
   }
+  prev_state_hash_ = r_state_update.ok().old_hash;
+  state_hash_ = r_state_update.ok().new_hash;
   global_id_ = blk.global_id;
   vert_seqno_ = info.vert_seq_no;
-  prev_state_hash_ = upd_cs.prefetch_ref(0)->get_hash(0).bits();
-  state_hash_ = upd_cs.prefetch_ref(1)->get_hash(0).bits();
   start_lt_ = info.start_lt;
   end_lt_ = info.end_lt;
   now_ = info.gen_utime;
@@ -598,6 +642,7 @@ bool ValidateQuery::init_parse() {
   is_key_block_ = info.key_block;
   prev_key_seqno_ = info.prev_key_block_seqno;
   min_ref_mc_seqno_ = info.min_ref_mc_seqno;
+  serialize_mode_23_ = (info.flags & 2);
   REJECT_UNLESS(after_split_ == info.after_split);
   REJECT_UNLESS_MSG(validator_set_->get_catchain_seqno() == info.gen_catchain_seqno,
                     PSTRING() << "block header declares cc_seqno " << info.gen_catchain_seqno << ", expected "
@@ -1110,6 +1155,7 @@ bool ValidateQuery::try_unpack_mc_state() {
     allow_same_timestamp_ = global_version_ >= 13;
     store_dispatch_queue_balance_ = global_version_ >= 16;
     check_global_balance_ = global_version_ >= 17 && shard_.is_masterchain() && !is_fake_;
+    compact_merkle_update_ = global_version_ >= 19;
     prev_key_block_exists_ = config_->get_last_key_block(prev_key_block_, prev_key_block_lt_);
     if (prev_key_block_exists_) {
       prev_key_block_seqno_ = prev_key_block_.seqno();
@@ -1137,6 +1183,7 @@ bool ValidateQuery::try_unpack_mc_state() {
     store_out_msg_queue_size_ = config_->has_capability(ton::capStoreOutMsgQueueSize);
     msg_metadata_enabled_ = config_->has_capability(ton::capMsgMetadata);
     deferring_messages_enabled_ = config_->has_capability(ton::capDeferMessages);
+    REJECT_UNLESS_MSG(serialize_mode_23_ == (global_version_ >= 19), "wrong serialize_mode_23 flag in block info");
   } catch (vm::VmError& err) {
     return fatal_error(-666, err.get_msg());
   } catch (vm::VmVirtError& err) {
@@ -1483,6 +1530,7 @@ bool ValidateQuery::compute_prev_state() {
   td::Timestamp new_timeout = td::Timestamp::in(std::min(60.0, (td::Clocks::system() - (double)prev_ts) / 2));
   if (timeout < new_timeout) {
     alarm_timestamp() = timeout = new_timeout;
+    alarm_timestamp().relax(td::Timestamp::in(1.0));
   }
 
   prev_state_root_ = prev_states[0]->root_cell();
@@ -1507,19 +1555,30 @@ bool ValidateQuery::compute_prev_state() {
  */
 bool ValidateQuery::compute_next_state() {
   LOG(DEBUG) << "computing next state";
-  auto res = vm::MerkleUpdate::validate(state_update_);
-  if (res.is_error()) {
-    return reject_query("state update is invalid: "s + res.move_as_error().to_string());
+  if (compact_merkle_update_) {
+    auto res = vm::CompactMerkleUpdate::apply(prev_state_root_, state_update_, nullptr, cancellation_token_);
+    if (res.is_error()) {
+      if (res.error().code() == ErrorCode::cancelled) {
+        return fatal_error(res.move_as_error());
+      }
+      return reject_query("cannot apply CompactMerkleUpdate from block: "s + res.move_as_error().to_string());
+    }
+    state_root_ = res.move_as_ok();
+  } else {
+    auto res = vm::MerkleUpdate::validate(state_update_);
+    if (res.is_error()) {
+      return reject_query("state update is invalid: "s + res.move_as_error().to_string());
+    }
+    res = vm::MerkleUpdate::may_apply(prev_state_root_, state_update_);
+    if (res.is_error()) {
+      return reject_query("state update cannot be applied: "s + res.move_as_error().to_string());
+    }
+    auto r_state_root = vm::MerkleUpdate::apply(prev_state_root_, state_update_);
+    if (r_state_root.is_error()) {
+      return reject_query("cannot apply Merkle update from block to compute new state");
+    }
+    state_root_ = r_state_root.move_as_ok();
   }
-  res = vm::MerkleUpdate::may_apply(prev_state_root_, state_update_);
-  if (res.is_error()) {
-    return reject_query("state update cannot be applied: "s + res.move_as_error().to_string());
-  }
-  auto r_state_root = vm::MerkleUpdate::apply(prev_state_root_, state_update_);
-  if (r_state_root.is_error()) {
-    return reject_query("cannot apply Merkle update from block to compute new state");
-  }
-  state_root_ = r_state_root.move_as_ok();
   Bits256 state_hash{state_root_->get_hash().bits()};
   if (state_hash != state_hash_) {
     return reject_query("next state hash mismatch for block "s + id_.to_str() + " : block header declares " +
@@ -5804,9 +5863,8 @@ static td::RefInt256 get_ihr_fee(const block::gen::CommonMsgInfo::Record_int_msg
  */
 bool ValidateQuery::CheckAccountTxs::check_one_transaction(block::Account& account, ton::LogicalTime lt,
                                                            Ref<vm::Cell> trans_root, bool is_first, bool is_last) {
-  if (vq_.timeout && vq_.timeout.is_in_past()) {
-    abort_query(td::Status::Error(ErrorCode::timeout, "timeout"));
-    return false;
+  if (auto status = vq_.check_limits(); status.is_error()) {
+    return fatal_error(std::move(status));
   }
   LOG(DEBUG) << "checking transaction " << lt << " of account " << account.addr.to_hex();
   const StdSmcAddress& addr = account.addr;
@@ -6375,6 +6433,9 @@ ValidateQuery::CheckAccountTxs::CheckAccountTxs(const ValidateQuery& vq, td::act
  * @returns True if the account transactions are valid, false otherwise.
  */
 bool ValidateQuery::CheckAccountTxs::try_check() {
+  if (auto status = vq_.check_limits(); status.is_error()) {
+    return fatal_error(std::move(status));
+  }
   td::ScopedRealCpuTimer timer{ctx_.work_time.check_transactions_other};
   try {
     block::gen::AccountBlock::Record acc_blk;
@@ -6437,10 +6498,6 @@ void ValidateQuery::CheckAccountTxs::start_up() {
   }
   td::actor::send_closure(vq_id_, &ValidateQuery::after_check_account_finished, address_, extract_context());
   stop();
-}
-
-void ValidateQuery::CheckAccountTxs::abort_query(td::Status error) {
-  (void)fatal_error(std::move(error));
 }
 
 bool ValidateQuery::CheckAccountTxs::reject_query(std::string error, td::BufferSlice reason) {
@@ -7726,12 +7783,11 @@ Ref<vm::Cell> ValidateQuery::get_virt_state_root(const BlockIdExt& block_id) {
   if (!tlb::unpack_cell(root, block)) {
     return {};
   }
-  vm::CellSlice upd_cs{vm::NoVm(), block.state_update};
-  if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4 && upd_cs.size_ext() == 0x20228)) {
+  auto r_state_root_hash = vm::AnyMerkleUpdate::get_new_state_hash(block.state_update);
+  if (r_state_root_hash.is_error()) {
     return {};
   }
-  td::Bits256 state_root_hash = upd_cs.prefetch_ref(1)->get_hash(0).bits();
-  it = virt_roots_.find(state_root_hash);
+  it = virt_roots_.find(r_state_root_hash.move_as_ok());
   return it == virt_roots_.end() ? Ref<vm::Cell>{} : it->second;
 }
 
@@ -7741,6 +7797,9 @@ Ref<vm::Cell> ValidateQuery::get_virt_state_root(const BlockIdExt& block_id) {
  * @returns True if the validation is successful, False otherwise.
  */
 bool ValidateQuery::try_validate() {
+  if (!check_running()) {
+    return false;
+  }
   if (pending) {
     return true;
   }
@@ -7752,8 +7811,18 @@ bool ValidateQuery::try_validate() {
         td::ScopedRealCpuTimer timer{stats_.work_time.validate_block_tlb};
         auto tlb_cache = tlb::TLB::ValidateCache::create_for_type(&block::gen::t_Transaction);
         tlb::TLB::ValidateCache::Guard guard(&tlb_cache);
-        if (!block::gen::t_Block.validate_ref(10000000, block_root_)) {
+        int ops = 10000000;
+        if (!block::gen::t_Block.validate_ref(&ops, block_root_)) {
           return reject_query("block "s + id_.to_str() + " failed to pass automated validity checks");
+        }
+        auto r_new_state_root_raw = vm::AnyMerkleUpdate::get_new_root_raw(state_update_);
+        if (r_new_state_root_raw.is_error()) {
+          return reject_query("block "s + id_.to_str() + " has invalid Merkle update",
+                              r_new_state_root_raw.move_as_error());
+        }
+        if (!block::gen::t_ShardState.validate_ref(&ops, r_new_state_root_raw.move_as_ok(), /* weak = */ true)) {
+          return reject_query("block "s + id_.to_str() +
+                              " Merkle update right subtree failed to pass automated validity checks");
         }
       }
       {

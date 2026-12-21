@@ -251,12 +251,12 @@ int exec_runvm_common(VmState* st, unsigned mode) {
   }
   auto code = stack.pop_cellslice();
   int stack_size = stack.pop_smallint_range(stack.depth() - 1);
+  st->consume_stack_gas(stack_size);
   std::vector<StackEntry> new_stack_entries(stack_size);
   for (int i = 0; i < stack_size; ++i) {
     new_stack_entries[stack_size - 1 - i] = stack.pop();
   }
   td::Ref<Stack> new_stack{true, std::move(new_stack_entries)};
-  st->consume_stack_gas(new_stack);
   gas_max = std::min(gas_max, st->get_gas_limits().gas_remaining);
   gas_limit = std::min(gas_limit, st->get_gas_limits().gas_remaining);
   vm::GasLimits gas{gas_limit, gas_max};
@@ -645,11 +645,12 @@ int exec_setcontargs_common(VmState* st, int copy, int more) {
         throw VmError{Excno::stk_ov, "too many arguments copied into a closure continuation"};
       }
       if (cdata->stack.is_null()) {
+        st->consume_stack_gas(stack.split_top_result_size(copy));
         cdata->stack = stack.split_top(copy);
       } else {
+        st->consume_stack_gas(cdata->stack->move_from_stack_result_size(stack, copy));
         cdata->stack.write().move_from_stack(stack, copy);
       }
-      st->consume_stack_gas(cdata->stack);
       if (cdata->nargs >= 0) {
         cdata->nargs -= copy;
       }
@@ -711,11 +712,12 @@ int exec_return_args_common(VmState* st, int count) {
   }
   if (cdata->stack.is_null()) {
     cdata->stack = std::move(alt_stk);
+    st->consume_stack_gas(cdata->stack);
   } else {
+    st->consume_stack_gas(cdata->stack->move_from_stack_result_size(*alt_stk, copy));
     cdata->stack.write().move_from_stack(alt_stk.write(), copy);
     alt_stk.clear();
   }
-  st->consume_stack_gas(cdata->stack);
   if (cdata->nargs >= 0) {
     cdata->nargs -= copy;
   }
@@ -745,8 +747,8 @@ int exec_bless_args_common(VmState* st, int copy, int more) {
   Stack& stack = st->get_stack();
   stack.check_underflow(copy + 1);
   auto cs = stack.pop_cellslice();
+  st->consume_stack_gas(stack.split_top_result_size(copy));
   auto new_stk = stack.split_top(copy);
-  st->consume_stack_gas(new_stk);
   stack.push_cont(Ref<OrdCont>{true, std::move(cs), st->get_cp(), std::move(new_stk), more});
   return 0;
 }

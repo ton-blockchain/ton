@@ -24,12 +24,13 @@ TON_METRIC_DEFINE_LABEL(Direction, "direction", DIRECTION_LIST)
 TON_METRIC_DEFINE_LABEL(Kind, "kind", KIND_LIST)
 #undef KIND_LIST
 
-// Why a packet/message was dropped: it did not pass validation (invalid), it exceeded a
-// configured limit (limited), or we failed to process it ourselves (internal).
+// A drop can result from failed validation (invalid), a configured limit (limited),
+// a local failure (internal), or a source IP outside the isolation allowlist (isolated).
 #define DROP_REASON_LIST(F) \
   F(invalid)                \
   F(limited)                \
-  F(internal)
+  F(internal)               \
+  F(isolated)
 TON_METRIC_DEFINE_LABEL(Reason, "reason", DROP_REASON_LIST)
 #undef DROP_REASON_LIST
 
@@ -125,6 +126,7 @@ struct ConnectionStats {
 //
 //   | → kernel queue overflow (wire_dropped{reason="limited"}, never seen by wire_{bytes,packets})
 //  wire_{bytes,packets}
+//   | → QUIC isolation allowlist rejection (wire_dropped{reason="isolated"})
 //   | → stateless (transport_stalessly_dropped_{bytes,packets})
 //   | → stateful
 //  transport_useful_{bytes,packets}

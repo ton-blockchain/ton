@@ -27,12 +27,6 @@
 
 namespace ton::validator::fullnode {
 
-namespace {
-
-constexpr const char *k_called_from_custom = "custom";
-
-}  // namespace
-
 void FullNodeCustomOverlay::process_broadcast(PublicKeyHash src, ton_api::tonNode_blockFinalityBroadcast &query) {
   if (!block_senders_.count(adnl::AdnlNodeIdShort(src))) {
     VLOG(full_node, DEBUG) << "Dropping block finality broadcast in private overlay \"" << name_
@@ -62,10 +56,6 @@ void FullNodeCustomOverlay::process_broadcast(PublicKeyHash src, ton_api::tonNod
       .detach();
 }
 
-void FullNodeCustomOverlay::process_broadcast(PublicKeyHash src, ton_api::tonNode_newBlockCandidateBroadcast &query) {
-  process_block_candidate_broadcast(src, query);
-}
-
 void FullNodeCustomOverlay::process_broadcast(PublicKeyHash src,
                                               ton_api::tonNode_newBlockCandidateBroadcastCompressed &query) {
   process_block_candidate_broadcast(src, query);
@@ -85,19 +75,11 @@ void FullNodeCustomOverlay::process_block_candidate_broadcast(PublicKeyHash src,
   BlockIdExt block_id;
   CatchainSeqno cc_seqno;
   td::uint32 validator_set_hash;
-  td::BufferSlice data;
+  block::BlockDataWithHashes data;
   auto S = deserialize_block_candidate_broadcast(query, block_id, cc_seqno, validator_set_hash, data,
-                                                 overlay::Overlays::max_fec_broadcast_size(), k_called_from_custom);
+                                                 overlay::Overlays::max_fec_broadcast_size());
   if (S.is_error()) {
-    LOG(DEBUG) << "dropped broadcast: " << S;
-    return;
-  }
-  if (data.size() > FullNode::max_block_size()) {
-    VLOG(full_node, WARNING) << "received block candidate with too big size from " << src;
-    return;
-  }
-  if (td::sha256_bits256(data.as_slice()) != block_id.file_hash) {
-    VLOG(full_node, WARNING) << "received block candidate with incorrect file hash from " << src;
+    VLOG(full_node, WARNING) << "received bad block candidate from " << src << " : " << S;
     return;
   }
   VLOG(full_node, DEBUG) << "Received newBlockCandidate in custom overlay \"" << name_ << "\" from " << src << ": "
@@ -129,7 +111,7 @@ void FullNodeCustomOverlay::receive_query(adnl::AdnlNodeIdShort src, td::BufferS
 }
 
 void FullNodeCustomOverlay::send_external_message(td::BufferSlice data) {
-  if (!inited_ || opts_.config_.ext_messages_broadcast_disabled_) {
+  if (!inited_) {
     return;
   }
   VLOG(full_node, DEBUG) << "Sending external message to custom overlay \"" << name_ << "\"";
@@ -143,10 +125,10 @@ void FullNodeCustomOverlay::send_block_finality_broadcast(BlockFinalityBroadcast
   if (!inited_) {
     return;
   }
-  VLOG(full_node, DEBUG) << "Sending blockFinalityBroadcast to custom overlay \"" << name_
-                         << "\": " << finality.block_id;
   auto B = create_serialize_tl_object<ton_api::tonNode_blockFinalityBroadcast>(create_tl_block_id(finality.block_id),
                                                                                finality.sig_set->tl());
+  VLOG(full_node, WARNING) << "Broadcast send type=finality block_id=" << finality.block_id
+                           << " overlay=custom overlay_id=" << overlay_id_ << " data_size=" << B.size();
   td::actor::send_closure(overlays_, &overlay::Overlays::send_broadcast_fec_ex, local_id_, overlay_id_,
                           local_id_.pubkey_hash(), overlay::Overlays::BroadcastFlagAnySender(), std::move(B));
 }
@@ -156,13 +138,13 @@ void FullNodeCustomOverlay::send_block_candidate(BlockIdExt block_id, CatchainSe
   if (!inited_) {
     return;
   }
-  auto B = serialize_block_candidate_broadcast(block_id, cc_seqno, validator_set_hash, data, true,
-                                               k_called_from_custom);  // compression enabled
+  auto B = serialize_block_candidate_broadcast(block_id, cc_seqno, validator_set_hash, data);
   if (B.is_error()) {
     VLOG(full_node, WARNING) << "failed to serialize block candidate broadcast: " << B.move_as_error();
     return;
   }
-  VLOG(full_node, DEBUG) << "Sending newBlockCandidate in custom overlay \"" << name_ << "\": " << block_id;
+  VLOG(full_node, WARNING) << "Broadcast send type=candidate block_id=" << block_id
+                           << " overlay=custom overlay_id=" << overlay_id_ << " data_size=" << data.size();
   td::actor::send_closure(overlays_, &overlay::Overlays::send_broadcast_fec_ex, local_id_, overlay_id_,
                           local_id_.pubkey_hash(), overlay::Overlays::BroadcastFlagAnySender(), B.move_as_ok());
 }
@@ -286,6 +268,8 @@ void FullNodeCustomOverlay::init() {
   overlay::OverlayPrivacyRules rules{overlay::Overlays::max_fec_broadcast_size(), 0, std::move(authorized_keys)};
   overlay::OverlayOptions overlay_options;
   overlay_options.name_ = "custom." + name_;
+  quic_endpoints_.erase(local_id_);
+  overlay_options.quic_endpoints_ = std::move(quic_endpoints_);
   overlay_options.broadcast_speed_multiplier_ = opts_.private_broadcast_speed_multiplier_;
   overlay_options.send_twostep_broadcast_ = true;
 
@@ -293,7 +277,7 @@ void FullNodeCustomOverlay::init() {
       overlays_, &overlay::Overlays::create_private_overlay_ex, local_id_, overlay_id_full_.clone(), nodes_,
       std::make_unique<Callback>(actor_id(this)), rules,
       PSTRING() << R"({ "type": "custom-overlay", "name": ")" << td::format::Escaped{name_} << R"(" })",
-      overlay_options);
+      std::move(overlay_options));
 
   inited_ = true;
   if (send_queries_ && !accept_queries_.empty()) {

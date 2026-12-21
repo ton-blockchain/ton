@@ -363,6 +363,7 @@ __Enabled in mainnet on 2026-11-04__
   - The value is stored to `global_balance.grams` in `McStateExtra`.
 
 ## Version 18
+__Enabled in mainnet on 2026-11-25__
 
 ### Transaction changes
 - Storage stats are not calculated for governance contracts. `StorageUsed` is set to zero.
@@ -370,3 +371,8 @@ __Enabled in mainnet on 2026-11-04__
   - Root cell is not counted.
 - Libraries are not allowed in `StateInit` of messages.
 - Changed action phase exit code for invalid messages in certain cases.
+
+## Version 19
+
+- New Merkle update format in blocks: compact Merkle update.
+- Blocks are serialized with mode 23 instead of 31.

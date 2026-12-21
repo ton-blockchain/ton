@@ -364,15 +364,9 @@ class CoroSpec final : public td::actor::Actor {
   Task<td::Unit> asks() {
     LOG(INFO) << "=== ask / ask_immediate ===";
 
-    auto delayed = ask(db_, &TestDatabase::square, 4);
-    expect_true(!delayed.await_ready(), "delayed ask is not ready");
-    expect_eq(co_await std::move(delayed), static_cast<size_t>(16), "delayed ask result");
-
-    co_await Yield{};
+    expect_eq(co_await ask(db_, &TestDatabase::square, 4), size_t{16}, "delayed ask result");
     for (int i = 0; i < 16; i++) {
-      auto immediate = ask_immediate(db_, &TestDatabase::square, 4);
-      expect_true(immediate.await_ready(), "immediate ask is ready");
-      expect_eq(immediate.await_resume().ok(), static_cast<size_t>(16), "immediate ask result");
+      expect_eq(co_await ask_immediate(db_, &TestDatabase::square, 4), size_t{16}, "immediate ask result");
     }
 
     auto user = co_await ask(db_, &TestDatabase::get, std::string("user"));

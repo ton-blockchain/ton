@@ -72,7 +72,7 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
   NodeId get_child(NodeId node_id, unsigned ref_id) const;
   NodeId create_child(NodeId node_id, unsigned ref_id, td::Ref<Cell> cell);
 
-  void set_cell_load_callback(std::function<void(const LoadedCell&)> f) {
+  void set_cell_load_callback(std::function<void(const LoadedCell&, bool&)> f) {
     cell_load_callback_ = std::move(f);
   }
   void set_ignore_loads(bool value) {
@@ -86,6 +86,7 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
  private:
   struct Node {
     bool is_loaded{false};
+    bool call_load_callback{true};
     bool has_mark{false};
     bool has_stat_mark{false};
     NodeId parent{0};
@@ -94,7 +95,7 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
     unsigned merkle_depth = 0;
   };
   std::vector<Node> nodes_;
-  std::function<void(const LoadedCell&)> cell_load_callback_;
+  std::function<void(const LoadedCell&, bool&)> cell_load_callback_;
 
   void on_load(NodeId node_id, const LoadedCell& loaded_cell);
   NodeId create_node(NodeId parent_id, td::Ref<Cell> cell);

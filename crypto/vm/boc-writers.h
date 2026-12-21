@@ -54,6 +54,9 @@ struct BufferWriter {
     chk();
     memcpy(store_ptr - s, data, s);
   }
+  void store_bytes(td::Slice s) {
+    store_bytes(s.ubegin(), s.size());
+  }
   unsigned get_crc32() const {
     return td::crc32c(td::Slice{store_start, store_ptr});
   }

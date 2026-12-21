@@ -29,6 +29,7 @@
 #include "block/block-db.h"
 #include "block/block-parse.h"
 #include "block/transaction.h"
+#include "crypto/Ed25519.h"
 #include "td/actor/actor.h"
 #include "td/actor/coro_utils.h"
 #include "td/utils/OptionParser.h"
@@ -39,11 +40,12 @@
 #include "td/utils/port/Stat.h"
 #include "td/utils/port/path.h"
 #include "td/utils/port/signals.h"
+#include "validator/candidate-roots.h"
 #include "validator/fabric.h"
 #include "validator/manager-hardfork.hpp"
 #include "validator/validator-options.hpp"
 #include "vm/boc.h"
-#include "vm/cells/MerkleUpdate.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/vm.h"
 
 namespace bench::collation {
@@ -51,6 +53,7 @@ namespace {
 
 enum class Mode { Collate, Validate };
 enum class ValidationVariant { None, Collated, Preloaded };
+enum class CandidateInput { Raw, Roots };
 
 struct Config {
   FixtureConfig fixture;
@@ -58,18 +61,25 @@ struct Config {
   std::string corpus_out;
   std::string candidate_in;
   td::optional<td::Bits256> rand_seed;
+  td::SignatureCacheSizes signature_cache_slots{};
   Mode mode{Mode::Collate};
   int warmup{1};
   int iterations{15};
   int scheduler_threads{1};
   double timeout_s{120.0};
+  bool signature_cache{false};
   bool parallel_validation{false};
   bool verbose{false};
   // --workload was given explicitly; a loaded corpus always wins, so the flag
   // only selects the generated workload and is cross-checked against a corpus.
   bool workload_selected{false};
   ValidationVariant validation_input{ValidationVariant::Collated};
+  CandidateInput candidate_input{CandidateInput::Raw};
 };
+
+const char* candidate_input_name(CandidateInput input) {
+  return input == CandidateInput::Roots ? "roots" : "raw";
+}
 
 const char* mode_name(Mode mode) {
   switch (mode) {
@@ -123,6 +133,16 @@ td::Result<ValidationVariant> parse_validation_input(td::Slice value) {
   return td::Status::Error("--validation-input must be collated or preloaded");
 }
 
+td::Result<CandidateInput> parse_candidate_input(td::Slice value) {
+  if (value == "raw") {
+    return CandidateInput::Raw;
+  }
+  if (value == "roots") {
+    return CandidateInput::Roots;
+  }
+  return td::Status::Error("--candidate-input must be raw or roots");
+}
+
 td::Result<td::Bits256> parse_bits256_hex(td::Slice value) {
   TRY_RESULT(decoded, td::hex_decode(value));
   if (decoded.size() != 32) {
@@ -151,6 +171,10 @@ td::Result<Config> parse_config(int argc, char** argv) {
   config.fixture.base_state_path = TON_SOURCE_DIR "/benchmark/collation/fixtures/basestate0.boc";
   config.fixture.contracts_dir = TON_SOURCE_DIR "/benchmark/contracts";
 
+  config.signature_cache_slots[td::SignatureDomain::Generic] = 32 * 1024;
+  config.signature_cache_slots[td::SignatureDomain::Vm] = 64 * 1024;
+  config.signature_cache_slots[td::SignatureDomain::Consensus] = 4 * 1024;
+
   td::OptionParser parser;
   parser.set_description(
       "All-in-memory production Collator/ValidateQuery benchmark over deterministic basechain Wallet V5 transfers "
@@ -169,6 +193,13 @@ td::Result<Config> parse_config(int argc, char** argv) {
     config.validation_input = input;
     return td::Status::OK();
   });
+  parser.add_checked_option('\0', "candidate-input", "raw|roots (default raw, use roots to decode BoCs before timing)",
+                            [&](td::Slice value) {
+                              TRY_RESULT_ASSIGN(config.candidate_input, parse_candidate_input(value));
+                              return td::Status::OK();
+                            });
+  parser.add_option('\0', "signature-cache", "enable validator-engine Ed25519 signature caches (default off)",
+                    [&] { config.signature_cache = true; });
   parser.add_checked_option('\0', "workload",
                             "jetton|transfer external payload to generate (default jetton; identical account "
                             "state).  --corpus-in takes the workload from the corpus instead",
@@ -255,6 +286,9 @@ td::Result<Config> parse_config(int argc, char** argv) {
   }
   if (!config.candidate_in.empty() && config.mode != Mode::Validate) {
     return td::Status::Error("--candidate-in requires --mode validate");
+  }
+  if (config.candidate_input == CandidateInput::Roots && config.mode != Mode::Validate) {
+    return td::Status::Error("--candidate-input roots requires --mode validate");
   }
   if (!config.corpus_out.empty() && !config.rand_seed) {
     config.rand_seed = derive_corpus_rand_seed(config.fixture.seed);
@@ -582,15 +616,31 @@ ton::validator::CollateParams make_collate_params(const Fixture& fixture, const 
   };
 }
 
-ton::validator::ValidateParams make_validate_params(const Fixture& fixture, const Config& config) {
-  return ton::validator::ValidateParams{
+td::Result<ton::validator::CandidateRootsRef> decode_candidate_roots(const ton::BlockCandidate& candidate) {
+  TRY_RESULT(block_root, vm::std_boc_deserialize(candidate.data));
+  TRY_RESULT(collated_roots,
+             vm::std_boc_deserialize_multi(candidate.collated_data, vm::BagOfCells::default_max_roots, true));
+  return td::make_ref<ton::validator::CandidateRoots>(block::compute_file_hash(candidate.data),
+                                                      block::compute_file_hash(candidate.collated_data),
+                                                      std::move(block_root), std::move(collated_roots));
+}
+
+ton::validator::ValidateParams make_validate_params(const Fixture& fixture, const Config& config,
+                                                    ValidationVariant variant,
+                                                    ton::validator::CandidateRootsRef roots) {
+  ton::validator::ValidateParams params{
       .shard = fixture.shard,
       .min_masterchain_block_id = fixture.mc_id,
       .prev = {fixture.prev_id},
       .validator_set = fixture.validator_set,
+      .require_full_collated_data = variant == ValidationVariant::Collated,
       .parallel_validation = config.parallel_validation,
-      .prev_block_state_roots = {fixture.state_root},
+      .candidate_roots = std::move(roots),
   };
+  if (variant == ValidationVariant::Preloaded) {
+    params.prev_block_state_roots = {fixture.state_root};
+  }
+  return params;
 }
 
 td::Result<ton::validator::CollateParams> make_masterchain_bootstrap_collate_params(const Fixture& fixture,
@@ -643,40 +693,7 @@ td::Result<ton::BlockCandidate> make_preloaded_candidate(const ton::BlockCandida
     return td::Status::Error("golden candidate collated-data file hash is inconsistent");
   }
 
-  TRY_RESULT(roots, vm::std_boc_deserialize_multi(collated_candidate.collated_data));
-  std::vector<td::Ref<vm::Cell>> metadata_roots;
-  metadata_roots.reserve(roots.size());
-  size_t removed_merkle_proofs = 0;
-  size_t removed_account_storage_proofs = 0;
-  bool have_consensus_extra_data = false;
-  for (auto& root : roots) {
-    bool is_special = false;
-    auto cs = vm::load_cell_slice_special(root, is_special);
-    if (!cs.is_valid()) {
-      return td::Status::Error("cannot inspect a collated-data root while deriving preloaded validation input");
-    }
-    if (is_special) {
-      if (cs.special_type() != vm::Cell::SpecialType::MerkleProof) {
-        return td::Status::Error("full candidate has an unexpected special collated-data root");
-      }
-      ++removed_merkle_proofs;
-      continue;
-    }
-    if (block::gen::t_AccountStorageDictProof.has_valid_tag(cs)) {
-      ++removed_account_storage_proofs;
-      continue;
-    }
-    have_consensus_extra_data |= block::gen::t_ConsensusExtraData.has_valid_tag(cs);
-    metadata_roots.push_back(std::move(root));
-  }
-  if (removed_merkle_proofs + removed_account_storage_proofs == 0) {
-    return td::Status::Error("golden candidate has no full collated-data proofs to strip");
-  }
-  if (!have_consensus_extra_data) {
-    return td::Status::Error("golden candidate has no ConsensusExtraData root to preserve");
-  }
-
-  TRY_RESULT(minimal_collated_data, vm::std_boc_serialize_multi(std::move(metadata_roots), 2));
+  TRY_RESULT(minimal_collated_data, strip_collated_data_proofs(collated_candidate.collated_data.as_slice()));
   if (minimal_collated_data.empty()) {
     return td::Status::Error("preloaded validation candidate unexpectedly has empty metadata");
   }
@@ -691,31 +708,7 @@ td::Result<ton::BlockCandidate> make_preloaded_candidate(const ton::BlockCandida
     return td::Status::Error("preloaded validation candidate failed block/hash consistency checks");
   }
 
-  TRY_RESULT(check_roots, vm::std_boc_deserialize_multi(preloaded_candidate.collated_data));
-  for (const auto& root : check_roots) {
-    bool is_special = false;
-    auto cs = vm::load_cell_slice_special(root, is_special);
-    if (!cs.is_valid() || is_special || block::gen::t_AccountStorageDictProof.has_valid_tag(cs)) {
-      return td::Status::Error("preloaded validation candidate still contains a full collated-data proof");
-    }
-  }
   return preloaded_candidate;
-}
-
-td::Result<bool> has_full_collated_data(const ton::BlockCandidate& candidate) {
-  TRY_RESULT(roots, vm::std_boc_deserialize_multi(candidate.collated_data));
-  for (const auto& root : roots) {
-    bool is_special = false;
-    auto cs = vm::load_cell_slice_special(root, is_special);
-    if (!cs.is_valid()) {
-      return td::Status::Error("cannot inspect candidate collated-data roots");
-    }
-    if ((is_special && cs.special_type() == vm::Cell::SpecialType::MerkleProof) ||
-        (!is_special && block::gen::t_AccountStorageDictProof.has_valid_tag(cs))) {
-      return true;
-    }
-  }
-  return false;
 }
 
 td::Status check_collation_stats(const ton::validator::CollationStats& stats, const Fixture& fixture,
@@ -964,9 +957,9 @@ td::Status verify_transfer_outcome(const ton::BlockCandidate& candidate, const F
   if (!block::gen::unpack_cell(block_data->root_cell(), block_record)) {
     return td::Status::Error("cannot unpack golden candidate block");
   }
-  TRY_STATUS(vm::MerkleUpdate::validate(block_record.state_update));
-  TRY_STATUS(vm::MerkleUpdate::may_apply(fixture.state_root, block_record.state_update));
-  TRY_RESULT(next_state_root, vm::MerkleUpdate::apply(fixture.state_root, block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::unpack_validate_header(block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::may_apply(fixture.state_root, block_record.state_update));
+  TRY_RESULT(next_state_root, vm::AnyMerkleUpdate::apply(fixture.state_root, block_record.state_update));
   if (fixture.expected_successor_state_root &&
       td::Bits256{next_state_root->get_hash().bits()} != fixture.expected_successor_state_root.value()) {
     return td::Status::Error(PSLICE() << "candidate successor state root " << next_state_root->get_hash().to_hex()
@@ -1032,14 +1025,15 @@ td::actor::Task<CollateOutcome> collate_once(td::actor::ActorId<InMemoryManager>
 
 td::actor::Task<ValidateOutcome> validate_once(td::actor::ActorId<InMemoryManager> manager,
                                                ton::BlockCandidate candidate, const Fixture& fixture,
-                                               const Config& config) {
+                                               const Config& config, ValidationVariant variant,
+                                               ton::validator::CandidateRootsRef roots = {}) {
   const auto expected_block_id = candidate.id;
   const auto expected_block_bytes = candidate.data.size();
   const auto expected_collated_hash = candidate.collated_file_hash;
   const auto expected_collated_bytes = candidate.collated_data.size();
   auto stats_task = td::actor::ask(manager, &InMemoryManager::wait_validation_stats);
   auto [result_task, result_promise] = td::actor::StartedTask<ton::validator::ValidateCandidateResult>::make_bridge();
-  auto params = make_validate_params(fixture, config);
+  auto params = make_validate_params(fixture, config, variant, std::move(roots));
   td::Timer wall;
   ton::validator::run_validate_query(std::move(candidate), std::move(params), manager,
                                      td::Timestamp::in(config.timeout_s), std::move(result_promise));
@@ -1053,7 +1047,7 @@ td::actor::Task<ValidateOutcome> validate_once(td::actor::ActorId<InMemoryManage
   if (stats.block_id != expected_block_id || stats.actual_bytes != expected_block_bytes ||
       stats.collated_data_hash != expected_collated_hash ||
       stats.actual_collated_data_bytes != expected_collated_bytes) {
-    co_return td::Status::Error("validation statistics do not match the selected raw candidate input");
+    co_return td::Status::Error("validation statistics do not match the selected candidate");
   }
   co_return ValidateOutcome{std::move(stats), wall_s};
 }
@@ -1165,13 +1159,6 @@ td::actor::Task<RunOutput> run_benchmark(Fixture fixture, Config config,
     golden_candidate = std::move(golden_collation.candidate);
     generated_golden_stats = std::move(golden_collation.stats);
   }
-  auto full_data_result = has_full_collated_data(golden_candidate);
-  if (full_data_result.is_error()) {
-    co_return full_data_result.move_as_error();
-  }
-  if (!full_data_result.move_as_ok()) {
-    co_return td::Status::Error("golden collated candidate contains no full state/storage proof");
-  }
   td::optional<ton::BlockCandidate> preloaded_candidate;
   auto preloaded_result = make_preloaded_candidate(golden_candidate);
   if (preloaded_result.is_error()) {
@@ -1212,8 +1199,9 @@ td::actor::Task<RunOutput> run_benchmark(Fixture fixture, Config config,
     }
     // An exported corpus is consumed by other implementations, so both
     // published candidates must first be accepted by production validation.
-    (void)co_await validate_once(manager.get(), golden_candidate.clone(), fixture, config);
-    (void)co_await validate_once(manager.get(), preloaded_candidate.value().clone(), fixture, config);
+    (void)co_await validate_once(manager.get(), golden_candidate.clone(), fixture, config, ValidationVariant::Collated);
+    (void)co_await validate_once(manager.get(), preloaded_candidate.value().clone(), fixture, config,
+                                 ValidationVariant::Preloaded);
     auto corpus_result = write_collation_corpus(
         config.corpus_out, config.fixture, fixture, golden_candidate, preloaded_candidate.value(),
         generated_golden_stats.value().transactions, generated_golden_stats.value().gas);
@@ -1223,16 +1211,25 @@ td::actor::Task<RunOutput> run_benchmark(Fixture fixture, Config config,
     output.exported_corpus_id = corpus_result.move_as_ok();
   }
 
+  const auto variant = foreign_candidate ? foreign_variant : config.validation_input;
+  const auto& prototype =
+      foreign_candidate ? foreign_candidate.value()
+                        : (variant == ValidationVariant::Collated ? golden_candidate : preloaded_candidate.value());
+  ton::validator::CandidateRootsRef roots;
+  if (config.candidate_input == CandidateInput::Roots) {
+    auto decoded = decode_candidate_roots(prototype);
+    if (decoded.is_error()) {
+      co_return decoded.move_as_error();
+    }
+    roots = decoded.move_as_ok();
+  }
+
   auto warm_collation = [&]() -> td::actor::Task<> {
     (void)co_await collate_once(manager.get(), fixture, config);
     co_return {};
   };
   auto warm_validation = [&]() -> td::actor::Task<> {
-    const auto& prototype =
-        foreign_candidate
-            ? foreign_candidate.value()
-            : (config.validation_input == ValidationVariant::Collated ? golden_candidate : preloaded_candidate.value());
-    (void)co_await validate_once(manager.get(), prototype.clone(), fixture, config);
+    (void)co_await validate_once(manager.get(), prototype.clone(), fixture, config, variant, roots);
     co_return {};
   };
   for (int i = 0; i < config.warmup; ++i) {
@@ -1260,18 +1257,16 @@ td::actor::Task<RunOutput> run_benchmark(Fixture fixture, Config config,
       sample.collation = std::move(result.stats);
       output.samples.push_back(std::move(sample));
     }
-    (void)co_await validate_once(manager.get(), measured_collation_check.value().clone(), fixture, config);
+    (void)co_await validate_once(manager.get(), measured_collation_check.value().clone(), fixture, config,
+                                 ValidationVariant::Collated);
     transfer_status = verify_transfer_outcome(measured_collation_check.value(), fixture, config);
     if (transfer_status.is_error()) {
       co_return transfer_status;
     }
   }
   if (run_validate_series) {
-    auto run_validation_sample = [&](ValidationVariant variant, int iteration) -> td::actor::Task<> {
-      const auto& prototype =
-          foreign_candidate ? foreign_candidate.value()
-                            : (variant == ValidationVariant::Collated ? golden_candidate : preloaded_candidate.value());
-      auto result = co_await validate_once(manager.get(), prototype.clone(), fixture, config);
+    auto run_validation_sample = [&](int iteration) -> td::actor::Task<> {
+      auto result = co_await validate_once(manager.get(), prototype.clone(), fixture, config, variant, roots);
       Sample sample{.mode = Mode::Validate,
                     .validation_variant = variant,
                     .foreign_candidate = static_cast<bool>(foreign_candidate),
@@ -1282,7 +1277,7 @@ td::actor::Task<RunOutput> run_benchmark(Fixture fixture, Config config,
       co_return {};
     };
     for (int i = 0; i < config.iterations; ++i) {
-      co_await run_validation_sample(foreign_candidate ? foreign_variant : config.validation_input, i);
+      co_await run_validation_sample(i);
     }
   }
 
@@ -1432,16 +1427,18 @@ void print_sample(const Sample& sample) {
   std::cout << '\n';
 }
 
-void print_wall_summary(Mode mode, ValidationVariant variant, bool foreign_candidate, td::Slice metric,
+void print_wall_summary(const Config& config, ValidationVariant variant, bool foreign_candidate, td::Slice metric,
                         const std::vector<double>& seconds) {
   if (seconds.empty()) {
     return;
   }
-  std::cout << "COLLATION-VALIDATION-BENCH phase=summary mode=" << mode_name(mode);
+  std::cout << "COLLATION-VALIDATION-BENCH phase=summary mode=" << mode_name(config.mode);
   if (variant != ValidationVariant::None) {
     std::cout << " validation_input=" << validation_variant_name(variant)
+              << " candidate_input=" << candidate_input_name(config.candidate_input)
               << " candidate_source=" << (foreign_candidate ? "foreign" : "golden");
   }
+  std::cout << " signature_cache=" << config.signature_cache;
   std::cout << " metric=" << metric.str() << " mean_ms=" << mean(seconds) * 1000.0
             << " median_ms=" << median(seconds) * 1000.0 << " mad_ms=" << mad(seconds) * 1000.0
             << " p90_ms=" << percentile(seconds, 0.90) * 1000.0
@@ -1487,7 +1484,7 @@ void print_stage_summary(Mode mode, ValidationVariant variant, td::Slice query,
   }
 }
 
-void print_results(const RunOutput& output, bool verbose) {
+void print_results(const RunOutput& output, const Config& config) {
   if (output.bootstrap_from_corpus) {
     std::cout << "COLLATION-VALIDATION-BENCH phase=bootstrap status=ok measured=0 kind=corpus-restored"
               << " wall_ms=0.000000 mc_id=" << output.bootstrapped_mc_id.to_str()
@@ -1503,7 +1500,7 @@ void print_results(const RunOutput& output, bool verbose) {
     std::cout << "COLLATION-VALIDATION-BENCH phase=corpus status=ok direction=write measured=0 corpus_id="
               << output.exported_corpus_id << '\n';
   }
-  if (verbose) {
+  if (config.verbose) {
     for (const auto& sample : output.samples) {
       print_sample(sample);
     }
@@ -1533,13 +1530,13 @@ void print_results(const RunOutput& output, bool verbose) {
     }
     const bool foreign_candidate =
         std::all_of(selected.begin(), selected.end(), [](const auto* sample) { return sample->foreign_candidate; });
-    print_wall_summary(mode, variant, foreign_candidate, "collate_wall", collate_walls);
-    print_wall_summary(mode, variant, foreign_candidate, "validate_wall", validate_walls);
-    if (verbose && !collate_walls.empty()) {
+    print_wall_summary(config, variant, foreign_candidate, "collate_wall", collate_walls);
+    print_wall_summary(config, variant, foreign_candidate, "validate_wall", validate_walls);
+    if (config.verbose && !collate_walls.empty()) {
       print_stage_summary(mode, variant, "collate", selected,
                           [](const Sample& sample) { return collation_stages(sample.collation.value()); });
     }
-    if (verbose && !validate_walls.empty()) {
+    if (config.verbose && !validate_walls.empty()) {
       print_stage_summary(mode, variant, "validate", selected,
                           [](const Sample& sample) { return validation_stages(sample.validation.value()); });
     }
@@ -1593,6 +1590,13 @@ int main(int argc, char** argv) {
     return 2;
   }
   auto config = config_result.move_as_ok();
+  if (config.signature_cache) {
+    if (auto status = td::init_signature_caches(config.signature_cache_slots); status.is_error()) {
+      std::cerr << "COLLATION-VALIDATION-BENCH phase=config status=failed message="
+                << bench::collation::error_token(status.message()) << '\n';
+      return 2;
+    }
+  }
 
   td::Timer fixture_timer;
   bench::collation::Fixture fixture;
@@ -1689,8 +1693,12 @@ int main(int argc, char** argv) {
             << " transfers=" << config.fixture.transfers << " block_transactions="
             << fixture.messages.size() * bench::collation::transactions_per_transfer(config.fixture.workload)
             << " warmup=" << config.warmup << " iterations=" << config.iterations
-            << " scheduler_threads=" << config.scheduler_threads
+            << " scheduler_threads=" << config.scheduler_threads << " global_version="
+            << (config.corpus_in.empty() ? bench::collation::kBenchmarkGlobalVersion
+                                         : fixture.mc_state->get_global_version())
+            << " signature_cache=" << config.signature_cache
             << " validation_input=" << bench::collation::validation_variant_name(config.validation_input)
+            << " candidate_input=" << bench::collation::candidate_input_name(config.candidate_input)
             << " parallel_validation=" << config.parallel_validation
             << " fixture_source=" << (config.corpus_in.empty() ? "generated" : "corpus") << " candidate_source="
             << (!config.candidate_in.empty() ? "foreign"
@@ -1710,7 +1718,7 @@ int main(int argc, char** argv) {
               << bench::collation::error_token(output.error().message()) << '\n';
     return 1;
   }
-  bench::collation::print_results(output.ok(), config.verbose);
+  bench::collation::print_results(output.ok(), config);
   std::cout << "COLLATION-VALIDATION-BENCH phase=done status=ok rss_bytes=" << bench::collation::current_rss() << '\n';
   return 0;
 }

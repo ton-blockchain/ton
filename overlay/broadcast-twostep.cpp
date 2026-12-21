@@ -125,6 +125,24 @@ BroadcastsTwostep::BroadcastsTwostep() = default;
 
 BroadcastsTwostep::~BroadcastsTwostep() = default;
 
+static td::BufferSlice simple_to_sign(const OverlayImpl *overlay, const td::Bits256 &broadcast_id,
+                                      const td::BufferSlice &data) {
+  if (overlay->twostep_sign_overlay_id()) {
+    return create_serialize_tl_object<ton_api::overlay_broadcastTwostepSimple_toSignV2>(
+        overlay->overlay_id().bits256_value(), broadcast_id, data.clone());
+  }
+  return create_serialize_tl_object<ton_api::overlay_broadcastTwostepSimple_toSign>(broadcast_id, data.clone());
+}
+
+static td::BufferSlice fec_to_sign(const OverlayImpl *overlay, const td::Bits256 &broadcast_id, td::int32 seqno,
+                                   const td::BufferSlice &part) {
+  if (overlay->twostep_sign_overlay_id()) {
+    return create_serialize_tl_object<ton_api::overlay_broadcastTwostepFec_toSignV2>(
+        overlay->overlay_id().bits256_value(), broadcast_id, seqno, part.clone());
+  }
+  return create_serialize_tl_object<ton_api::overlay_broadcastTwostepFec_toSign>(broadcast_id, seqno, part.clone());
+}
+
 void BroadcastsTwostep::send(OverlayImpl *overlay, PublicKeyHash send_as, td::BufferSlice data, td::BufferSlice extra,
                              td::uint32 flags) {
   size_t data_size = data.size();
@@ -163,8 +181,7 @@ void BroadcastsTwostep::send(OverlayImpl *overlay, PublicKeyHash send_as, td::Bu
         VLOG(twostep, WARNING) << "cannot generate symbol: " << S;
         continue;
       }
-      td::BufferSlice to_sign = create_serialize_tl_object<ton_api::overlay_broadcastTwostepFec_toSign>(
-          broadcast_id, static_cast<std::int32_t>(seqno), part.clone());
+      td::BufferSlice to_sign = fec_to_sign(overlay, broadcast_id, static_cast<td::int32>(seqno), part);
       BroadcastTwostepDataFec passdata{
           .broadcast_id = broadcast_id,
           .flags = flags,
@@ -191,8 +208,7 @@ void BroadcastsTwostep::send(OverlayImpl *overlay, PublicKeyHash send_as, td::Bu
     VLOG(twostep, INFO) << "twostep START sender broadcast_id=" << broadcast_id.to_hex()
                         << " data_hash=" << data_hash.to_hex() << " data_size=" << data_size
                         << " recipients=" << intermediate_nodes.size() << " mode=simple";
-    td::BufferSlice to_sign =
-        create_serialize_tl_object<ton_api::overlay_broadcastTwostepSimple_toSign>(broadcast_id, data.clone());
+    td::BufferSlice to_sign = simple_to_sign(overlay, broadcast_id, data);
     BroadcastTwostepDataSimple passdata{
         .broadcast_id = broadcast_id,
         .flags = flags,
@@ -323,8 +339,7 @@ td::actor::Task<> BroadcastsTwostep::process_broadcast(
                       << " data_hash=" << data_hash.to_hex() << " data_size=" << broadcast->data_.size()
                       << " from=" << src_peer_id << " will_rebroadcast=" << will_rebroadcast;
 
-  td::BufferSlice to_sign = create_serialize_tl_object<ton_api::overlay_broadcastTwostepSimple_toSign>(
-      broadcast_id, broadcast->data_.clone());
+  td::BufferSlice to_sign = simple_to_sign(overlay, broadcast_id, broadcast->data_);
   auto cert = CO_TRY(Certificate::create(broadcast->certificate_));
   auto check_result = CO_TRY(
       check_source(overlay, src_keyhash, cert.get(), static_cast<td::uint32>(broadcast->data_.size()), src_peer_id));
@@ -383,8 +398,7 @@ td::actor::Task<> BroadcastsTwostep::process_broadcast(OverlayImpl *overlay, adn
     co_return td::Status::Error(ErrorCode::notready, "duplicate broadcast");
   }
 
-  td::BufferSlice to_sign = create_serialize_tl_object<ton_api::overlay_broadcastTwostepFec_toSign>(
-      broadcast_id, seqno, broadcast->part_.clone());
+  td::BufferSlice to_sign = fec_to_sign(overlay, broadcast_id, broadcast->seqno_, broadcast->part_);
   auto cert = CO_TRY(Certificate::create(broadcast->certificate_));
   auto check_result =
       CO_TRY(check_source(overlay, src_keyhash, cert.get(), static_cast<td::uint32>(data_size), src_peer_id));

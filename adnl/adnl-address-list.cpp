@@ -176,6 +176,22 @@ td::Result<AdnlAddressList> AdnlAddressList::create(const tl_object_ptr<ton_api:
   return A;
 }
 
+td::Result<td::IPAddress> AdnlAddressList::get_quic_address() const {
+  if (!quic_addrs_.empty()) {
+    return quic_addrs_.front();
+  }
+  constexpr int quic_port_offset = 1000;
+  for (const auto &address : addrs_) {
+    auto ip = address->to_ip_address();
+    if (ip.is_ok() && ip.ok().get_port() != 0) {
+      auto endpoint = ip.move_as_ok();
+      endpoint.set_port((endpoint.get_port() + quic_port_offset) % 65536);
+      return endpoint;
+    }
+  }
+  return td::Status::Error("no valid ip address");
+}
+
 td::Status AdnlAddressList::add_udp_adnl_address(td::IPAddress addr) {
   if (addr.is_ipv4()) {
     auto r = td::make_ref<AdnlAddressUdp>(addr.get_ipv4(), static_cast<td::uint16>(addr.get_port()));

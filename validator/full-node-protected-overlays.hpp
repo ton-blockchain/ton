@@ -34,7 +34,6 @@ class FullNodeProtectedOverlay : public td::actor::Actor {
 
   void process_broadcast(PublicKeyHash src, ton_api::tonNode_externalMessageBroadcast& query);
 
-  void process_broadcast(PublicKeyHash src, ton_api::tonNode_newBlockCandidateBroadcast& query);
   void process_broadcast(PublicKeyHash src, ton_api::tonNode_newBlockCandidateBroadcastCompressed& query);
   void process_broadcast(PublicKeyHash src, ton_api::tonNode_newBlockCandidateBroadcastCompressedV2& query);
   void process_block_candidate_broadcast(PublicKeyHash src, ton_api::tonNode_Broadcast& query);
@@ -69,36 +68,24 @@ class FullNodeProtectedOverlay : public td::actor::Actor {
   void tear_down() override;
   void alarm() override;
 
-  void set_validators(std::vector<PublicKeyHash> root_public_keys,
-                      std::vector<adnl::AdnlNodeIdShort> current_validators_adnl);
-  void set_member_certificate(overlay::OverlayMemberCertificate member_certificate);
+  void set_validators(std::vector<adnl::AdnlNodeIdShort> current_validators_adnl);
   void set_params(bool receive_plumtree_broadcasts);
-  void set_config(FullNodeConfig config) {
-    config_ = std::move(config);
-  }
   void update_authorized_nodes(std::vector<adnl::AdnlNodeIdShort> add, std::vector<adnl::AdnlNodeIdShort> remove);
 
-  td::actor::Task<QuerySender> get_query_sender();
+  td::actor::Task<QuerySender> get_query_sender(bool require_min_peers);
 
   FullNodeProtectedOverlay(adnl::AdnlNodeIdShort local_id, ShardIdFull shard, FileHash zero_state_file_hash,
-                           std::vector<PublicKeyHash> root_public_keys,
-                           std::vector<adnl::AdnlNodeIdShort> current_validators_adnl,
-                           overlay::OverlayMemberCertificate member_certificate, bool receive_plumtree_broadcasts,
-                           FullNodeConfig config, double broadcast_speed_multiplier,
-                           td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
+                           std::vector<adnl::AdnlNodeIdShort> current_validators_adnl, bool receive_plumtree_broadcasts,
+                           double broadcast_speed_multiplier, td::actor::ActorId<adnl::Adnl> adnl,
                            td::actor::ActorId<overlay::Overlays> overlays,
                            td::actor::ActorId<ValidatorManagerInterface> validator_manager,
                            td::actor::ActorId<FullNode> full_node)
       : local_id_(local_id)
       , shard_(shard)
-      , root_public_keys_(std::move(root_public_keys))
       , current_validators_adnl_(std::move(current_validators_adnl))
-      , member_certificate_(std::move(member_certificate))
       , receive_plumtree_broadcasts_(receive_plumtree_broadcasts)
-      , config_(std::move(config))
       , broadcast_speed_multiplier_(broadcast_speed_multiplier)
       , zero_state_file_hash_(zero_state_file_hash)
-      , keyring_(keyring)
       , adnl_(adnl)
       , overlays_(overlays)
       , validator_manager_(validator_manager)
@@ -108,16 +95,12 @@ class FullNodeProtectedOverlay : public td::actor::Actor {
  private:
   adnl::AdnlNodeIdShort local_id_;
   ShardIdFull shard_;
-  std::vector<PublicKeyHash> root_public_keys_;
   std::vector<adnl::AdnlNodeIdShort> current_validators_adnl_;
-  overlay::OverlayMemberCertificate member_certificate_;
   bool receive_plumtree_broadcasts_;
-  FullNodeConfig config_;
   double broadcast_speed_multiplier_;
   FileHash zero_state_file_hash_;
   std::set<adnl::AdnlNodeIdShort> authorized_nodes_;
 
-  td::actor::ActorId<keyring::Keyring> keyring_;
   td::actor::ActorId<adnl::Adnl> adnl_;
   td::actor::ActorId<overlay::Overlays> overlays_;
   td::actor::ActorId<ValidatorManagerInterface> validator_manager_;
@@ -158,42 +141,35 @@ class FullNodeProtectedOverlay : public td::actor::Actor {
 
 class FullNodeProtectedOverlays {
  public:
-  explicit FullNodeProtectedOverlays(FullNodeConfig config) : config_(std::move(config)) {
-  }
-
   std::pair<td::actor::ActorId<FullNodeProtectedOverlay>, adnl::AdnlNodeIdShort> choose_overlay(
       ShardIdFull shard, bool require_validator = false);
   td::actor::ActorId<FullNodeProtectedOverlay> get_masterchain_overlay_for(adnl::AdnlNodeIdShort adnl_id);
   void send_plumtree_stats(td::actor::ActorId<FullNodeProtectedOverlay> collector, std::size_t overlays_limit) const;
-  void set_config(FullNodeConfig config);
+  const std::set<adnl::AdnlNodeIdShort>& local_transport_ids() const {
+    return local_transport_ids_;
+  }
   double update_overlays(td::Ref<MasterchainState> state, const std::set<PublicKeyHash>& local_keys,
                          std::set<adnl::AdnlNodeIdShort> my_adnl_ids,
                          const std::set<adnl::AdnlNodeIdShort>& local_collator_adnl_ids,
                          std::set<ShardIdFull> monitoring_shards, const FileHash& zero_state_file_hash,
-                         double broadcast_speed_multiplier, const td::actor::ActorId<keyring::Keyring>& keyring,
-                         const td::actor::ActorId<adnl::Adnl>& adnl,
+                         double broadcast_speed_multiplier, const td::actor::ActorId<adnl::Adnl>& adnl,
                          const td::actor::ActorId<overlay::Overlays>& overlays,
                          const td::actor::ActorId<ValidatorManagerInterface>& validator_manager,
                          const td::actor::ActorId<FullNode>& full_node);
-  void add_member_certificate(adnl::AdnlNodeIdShort local_id, overlay::OverlayMemberCertificate member_certificate);
 
  private:
   struct Overlays {
     std::map<ShardIdFull, td::actor::ActorOwn<FullNodeProtectedOverlay>> overlays_;
-    overlay::OverlayMemberCertificate current_certificate_;
     bool is_validator_{false};
-    bool is_collator_{false};
   };
 
   std::map<adnl::AdnlNodeIdShort, Overlays> id_to_overlays_;  // local_id -> overlays
-  std::map<adnl::AdnlNodeIdShort, std::vector<overlay::OverlayMemberCertificate>> member_certificates_;
-  FullNodeConfig config_;
 
   td::optional<BlockSeqno> last_key_block_seqno_;
-  std::vector<PublicKeyHash> root_public_keys_;
   std::vector<adnl::AdnlNodeIdShort> current_validators_adnl_;
   std::multimap<PublicKeyHash, adnl::AdnlNodeIdShort> validator_key_to_adnl_ids_;
   std::map<PublicKeyHash, UnixTime> validator_authority_until_;
+  std::set<adnl::AdnlNodeIdShort> local_transport_ids_;
 
   std::unique_ptr<ValidatorRegistryState> registry_state_ = ValidatorRegistryState::create_empty();
   std::set<adnl::AdnlNodeIdShort> authorized_nodes_;

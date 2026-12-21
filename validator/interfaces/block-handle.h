@@ -46,6 +46,7 @@ struct BlockHandleInterface {
   virtual bool inited_proof() const = 0;
   virtual bool inited_proof_link() const = 0;
   virtual bool inited_signatures() const = 0;
+  virtual bool stored_boc_hashes() const = 0;
   virtual bool inited_split_after() const = 0;
   virtual bool inited_merge_before() const = 0;
   virtual bool inited_is_key_block() const = 0;
@@ -85,6 +86,7 @@ struct BlockHandleInterface {
   virtual void set_proof() = 0;
   virtual void set_proof_link() = 0;
   virtual void set_signatures() = 0;
+  virtual void set_stored_boc_hashes() = 0;
   virtual void set_next(BlockIdExt next) = 0;
   virtual void set_prev(BlockIdExt prev) = 0;
   virtual void set_received() = 0;

@@ -638,6 +638,52 @@ td::Status BagOfCells::serialize_to_file(td::FileFd& fd, int mode) {
   return td::Status::OK();
 }
 
+td::Result<td::BufferSlice> BagOfCells::serialize_boc_hashes() {
+  td::uint32 off_bytes = 1;
+  while (int_hashes >= (1LL << (off_bytes * 8))) {
+    ++off_bytes;
+  }
+
+  td::uint64 size =
+      9 + ((td::uint64)cell_count + 1) * off_bytes + (td::uint64)int_hashes * (Cell::hash_bytes + Cell::depth_bytes);
+  td::BufferSlice buffer(size);
+  boc_writers::BufferWriter writer{buffer.as_slice().ubegin(), buffer.as_slice().uend()};
+  writer.store_uint(boc_hashes_tag, 4);
+  writer.store_uint(cell_count, 4);
+  writer.store_uint(off_bytes, 1);
+
+  writer.store_uint(0, off_bytes);
+  td::uint32 hashes_count = 0;
+  for (int i = 0; i < cell_count; ++i) {
+    const auto& info = cell_list_[cell_count - 1 - i];
+    bool with_hash = !info.wt;
+    if (with_hash) {
+      hashes_count += info.hcnt;
+    }
+    writer.store_uint(hashes_count, off_bytes);
+  }
+  for (int i = 0; i < cell_count; ++i) {
+    const auto& info = cell_list_[cell_count - 1 - i];
+    bool with_hash = !info.wt;
+    if (with_hash) {
+      const auto& cell = info.dc_ref;
+      td::uint32 level = cell->get_level();
+      for (td::uint32 i = 0; i <= level; i++) {
+        if (cell->get_level_mask().is_significant(i)) {
+          writer.store_bytes(cell->get_hash(i).as_slice());
+        }
+      }
+      for (td::uint32 i = 0; i <= level; i++) {
+        if (cell->get_level_mask().is_significant(i)) {
+          writer.store_uint(cell->get_depth(i), Cell::depth_bytes);
+        }
+      }
+    }
+  }
+  CHECK(writer.empty());
+  return buffer;
+}
+
 unsigned long long BagOfCells::Info::read_int(const unsigned char* ptr, unsigned bytes) const {
   unsigned long long res = 0;
   while (bytes > 0) {
@@ -1156,7 +1202,7 @@ td::Result<CellStorageStat::CellInfo> CellStorageStat::add_used_storage(Ref<vm::
       return ins.first->second;
     }
   }
-  vm::CellSlice cs{vm::NoVm{}, cell};
+  CellSlice cs = load_cell_slice_special(cell);
   TRY_RESULT(res, add_used_storage(std::move(cs), kill_dup, skip_count_root));
   if (kill_dup) {
     seen[cell->get_hash()] = res;
@@ -1190,7 +1236,7 @@ void NewCellStorageStat::add_proof(Ref<Cell> cell, CellUsageTree* usage_tree,
   usage_tree_ = usage_tree;
   merkle_update_left_stat_ = merkle_update_left_stat;
   unsigned level = cell->get_level();
-  dfs(std::move(cell), level, false, true, true);
+  dfs(std::move(cell), level, false, true, merkle_update_left_stat_ != nullptr);
 }
 void NewCellStorageStat::add_cell_and_proof(Ref<Cell> cell, CellUsageTree* usage_tree) {
   if (cell.is_null()) {
@@ -1274,7 +1320,7 @@ void NewCellStorageStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool need_st
   if (!need_proof_stat && !need_stat && !need_left_mu_stat) {
     return;
   }
-  CellSlice cs{NoVm{}, std::move(cell)};
+  CellSlice cs = load_cell_slice_special(std::move(cell));
   if (need_stat) {
     stat_.bits += cs.size();
   }
@@ -1392,6 +1438,68 @@ void MerkleUpdateLeftStat::add_loaded_cell(const Ref<Cell>& cell, unsigned merkl
 
 td::uint64 MerkleUpdateLeftStat::estimate_proof_size() const {
   return proof_size_;
+}
+
+td::Status CompactMerkleUpdateRightStat::add_root(Ref<Cell> root) {
+  if (root.is_null()) {
+    return td::Status::OK();
+  }
+  TRY_BOOL_MSG(usage_tree_ != nullptr, "usage tree is null");
+  Entry& entry = entries_[root->get_hash()];
+  bool new_ref = !entry.is_root;
+  entry.is_root = true;
+  return dfs(std::move(root), 0, new_ref);
+}
+
+td::uint64 CompactMerkleUpdateRightStat::estimate_size() const {
+  return total_size_;
+}
+
+td::uint32 CompactMerkleUpdateRightStat::Entry::estimate_size() const {
+  // Each other depth can add one prune. A tracked, initially unloaded
+  // leaf can also be returned verbatim once loaded. Every form needs a ref.
+  auto depth_count = td::count_bits32(depths);
+  auto forms = std::min<td::uint32>(incoming_refs, depth_count + (tracked && depth_count > 1));
+  auto first_bytes = tracked ? std::max(body_bytes, prune_bytes) : body_bytes;
+  return first_bytes + (forms - 1) * prune_bytes;
+}
+
+td::Status CompactMerkleUpdateRightStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool new_ref) {
+  TRY_BOOL_MSG(!cell->is_virtualized(), "unexpected virtualized cell");
+  TRY_BOOL_MSG(merkle_depth < 32, "too big merkle depth");
+  td::uint32& visited = visited_[cell];
+  bool seen = (visited & (1u << merkle_depth));
+  visited |= (1u << merkle_depth);
+  Ref<DataCell> data_cell;
+  bool tracked = cell->get_tree_node().is_from_tree(usage_tree_);
+  Entry& entry = entries_[cell->get_hash()];
+  if (!tracked && (!cell->is_loaded() || !cell->get_tree_node().empty())) {
+    // Not loaded cell from DB or cell from other usage tree
+    seen |= (entry.unloaded_depths & (1u << merkle_depth));
+    entry.unloaded_depths |= (1u << merkle_depth);
+  }
+  if (!tracked && !seen) {
+    TRY_RESULT(loaded, cell->load_cell());
+    data_cell = std::move(loaded.data_cell);
+  }
+  total_size_ -= entry.estimate_size();
+  entry.prune_bytes = 4 + cell->get_level_mask().get_hashes_count() * (Cell::hash_bytes + Cell::depth_bytes);
+  bool first_body = data_cell.not_null() && entry.body_bytes == 0;
+  if (first_body) {
+    entry.body_bytes = data_cell->get_serialized_size() + data_cell->size_refs() * 3;
+  }
+  entry.depths |= (1u << merkle_depth);
+  entry.incoming_refs += new_ref;
+  entry.tracked |= tracked;
+  total_size_ += entry.estimate_size();
+  if (data_cell.not_null()) {
+    unsigned child_depth = merkle_depth + (data_cell->special_type() == Cell::SpecialType::MerkleProof ||
+                                           data_cell->special_type() == Cell::SpecialType::MerkleUpdate);
+    for (unsigned i = 0; i < data_cell->size_refs(); ++i) {
+      TRY_STATUS(dfs(data_cell->get_ref(i), child_depth, first_body));
+    }
+  }
+  return td::Status::OK();
 }
 
 }  // namespace vm

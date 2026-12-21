@@ -111,6 +111,10 @@ class AdnlAddressList {
   }
 
   static td::Result<AdnlAddressList> create(const tl_object_ptr<ton_api::adnl_addressList> &addr_list);
+  static bool is_valid_ipv4_endpoint(const td::IPAddress &address) {
+    return address.is_ipv4() && address.get_ipv4() != 0 && address.get_port() != 0;
+  }
+  td::Result<td::IPAddress> get_quic_address() const;
   td::Status add_udp_adnl_address(td::IPAddress addr);
   td::Status add_quic_addr(td::IPAddress addr);
 

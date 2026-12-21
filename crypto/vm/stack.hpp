@@ -55,6 +55,7 @@ class Stack;
 class Continuation;
 class Box;
 class Atom;
+class VmState;
 
 using Tuple = td::Cnt<std::vector<StackEntry>>;
 
@@ -306,7 +307,8 @@ inline void swap(StackEntry& se1, StackEntry& se2) {
 
 const StackEntry& tuple_index(const Ref<Tuple>& tup, unsigned idx);
 StackEntry tuple_extend_index(const Ref<Tuple>& tup, unsigned idx);
-unsigned tuple_extend_set_index(Ref<Tuple>& tup, unsigned idx, StackEntry&& value, bool force = false);
+// Consumes gas
+void tuple_extend_set_index(Ref<Tuple>& tup, unsigned idx, StackEntry&& value, VmState* st, bool force = false);
 
 class Stack : public td::CntObject {
   std::vector<StackEntry> stack;
@@ -327,7 +329,9 @@ class Stack : public td::CntObject {
   }
   void push_from_stack(const Stack& old_stack, unsigned copy_elem, unsigned skip_top = 0);
   void push_from_stack(Stack&& old_stack, unsigned copy_elem, unsigned skip_top = 0);
+  unsigned move_from_stack_result_size(const Stack& old_stack, unsigned copy_elem) const;
   void move_from_stack(Stack& old_stack, unsigned copy_elem);
+  unsigned split_top_result_size(unsigned top_cnt, unsigned drop_cnt = 0) const;
   Ref<Stack> split_top(unsigned top_cnt, unsigned drop_cnt = 0);
 
   StackEntry& push() {
