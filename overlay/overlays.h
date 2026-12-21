@@ -215,6 +215,7 @@ struct OverlayOptions {
   td::uint32 max_pending_peers_ = 100;
 
   bool send_twostep_broadcast_ = false;
+  bool twostep_sign_overlay_id_ = false;
   bool allow_old_broadcasts_ = true;                                 // non-twostep broadcasts
   std::set<adnl::AdnlNodeIdShort> twostep_intermediate_nodes_ = {};  // if empty - all permanent nodes
 

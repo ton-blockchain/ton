@@ -209,6 +209,31 @@ class MerkleUpdateLeftStat {
   td::uint64 proof_size_ = 0;
 };
 
+class CompactMerkleUpdateRightStat {
+ public:
+  explicit CompactMerkleUpdateRightStat(CellUsageTree* usage_tree) : usage_tree_(usage_tree) {
+  }
+
+  td::Status add_root(Ref<Cell> root);
+  td::uint64 estimate_size() const;
+
+ private:
+  struct Entry {
+    td::uint32 depths = 0, incoming_refs = 0, unloaded_depths = 0;
+    td::uint32 body_bytes = 0, prune_bytes = 0;
+    bool is_root = false, tracked = false;
+
+    td::uint32 estimate_size() const;
+  };
+
+  CellUsageTree* usage_tree_;
+  td::HashMap<Ref<Cell>, td::uint32, RefCellHash> visited_;  // cell -> merkle depth bitmask
+  td::HashMap<CellHash, Entry> entries_;
+  td::uint64 total_size_ = 0;
+
+  td::Status dfs(Ref<Cell> cell, unsigned merkle_depth, bool new_ref);
+};
+
 struct CellSerializationInfo {
   bool special;
   Cell::LevelMask level_mask;
@@ -285,6 +310,7 @@ class BagOfCells {
   enum { hash_bytes = vm::Cell::hash_bytes, default_max_roots = 16384 };
   enum Mode { WithIndex = 1, WithCRC32C = 2, WithTopHash = 4, WithIntHashes = 8, WithCacheBits = 16, max = 31 };
   enum { max_cell_whs = 64 };
+  static constexpr td::uint32 boc_hashes_tag = 0x6e86fa5c;
   using Hash = Cell::Hash;
   struct Info {
     enum : td::uint32 { boc_idx = 0x68ff65f3, boc_idx_crc32c = 0xacc3a728, boc_generic = 0xb5ee9c72 };
@@ -386,6 +412,7 @@ class BagOfCells {
   template <typename WriterT>
   td::Result<std::size_t> serialize_to_impl(WriterT& writer, int mode = 0);
   std::string extract_string() const;
+  td::Result<td::BufferSlice> serialize_boc_hashes();
 
   td::Result<long long> deserialize(const td::Slice& data, int max_roots = default_max_roots);
   td::Result<long long> deserialize(const unsigned char* buffer, std::size_t buff_size,
@@ -399,9 +426,6 @@ class BagOfCells {
     return (idx >= 0 && idx < root_count) ? roots.at(idx).cell : Ref<Cell>{};
   }
 
-  static int precompute_cell_serialization_size(const unsigned char* cell, std::size_t len, int ref_size,
-                                                int* refs_num_ptr = nullptr);
-
  private:
   int rv_idx;
   td::Result<int> import_cell(td::Ref<vm::Cell> cell, int depth);
@@ -409,6 +433,7 @@ class BagOfCells {
     cell_count = 0;
     int_refs = 0;
     data_bytes = 0;
+    int_hashes = 0;
     cells.clear();
     cell_list_.clear();
   }

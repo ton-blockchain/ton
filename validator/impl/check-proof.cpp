@@ -25,6 +25,7 @@
 #include "ton/ton-tl.hpp"
 #include "validator/invariants.hpp"
 #include "vm/boc.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 
 #include "check-proof.hpp"
@@ -172,13 +173,12 @@ bool CheckProof::init_parse(bool is_aux) {
   if (info.not_master != !shard.is_masterchain()) {
     return fatal_error("block has invalid not_master flag in its (Merkelized) header");
   }
-  vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-  if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-        && upd_cs.size_ext() == 0x20228)) {
-    return fatal_error("invalid Merkle update in block");
+  auto r_state_update = vm::AnyMerkleUpdate::unpack_validate_header(blk.state_update);
+  if (r_state_update.is_error()) {
+    return fatal_error(r_state_update.move_as_error_prefix("invalid Merkle update in block: "));
   }
-  state_old_hash_ = upd_cs.prefetch_ref(0)->get_hash(0).bits();
-  state_hash_ = upd_cs.prefetch_ref(1)->get_hash(0).bits();
+  state_old_hash_ = r_state_update.ok().old_hash;
+  state_hash_ = r_state_update.ok().new_hash;
   lt_ = info.end_lt;
   created_at_ = info.gen_utime;
   after_merge_ = info.after_merge;

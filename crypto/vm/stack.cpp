@@ -24,6 +24,8 @@
 #include "vm/stack.hpp"
 #include "vm/vmstate.h"
 
+#include "vm.h"
+
 namespace td {
 template class td::Cnt<std::string>;
 template class td::Ref<td::Cnt<std::string>>;
@@ -32,21 +34,6 @@ template class td::Ref<td::Cnt<std::vector<vm::StackEntry>>>;
 }  // namespace td
 
 namespace vm {
-
-// from_object_t from_object{};
-
-const char* exception_messages[(int)(Excno::total)] = {
-    "normal termination",   "alternative termination", "stack underflow",  "stack overflow", "integer overflow",
-    "integer out of range", "invalid opcode",          "type check error", "cell overflow",  "cell underflow",
-    "dictionary error",     "unknown error",           "fatal error"};
-
-const char* get_exception_msg(Excno exc_no) {
-  if (exc_no >= Excno::none && exc_no < Excno::total) {
-    return exception_messages[static_cast<int>(exc_no)];
-  } else {
-    return "unknown vm exception";
-  }
-}
 
 bool StackEntry::is_list(const StackEntry* se) {
   Ref<Tuple> tuple;
@@ -378,27 +365,28 @@ StackEntry tuple_extend_index(const Ref<Tuple>& tup, unsigned idx) {
   }
 }
 
-unsigned tuple_extend_set_index(Ref<Tuple>& tup, unsigned idx, StackEntry&& value, bool force) {
+void tuple_extend_set_index(Ref<Tuple>& tup, unsigned idx, StackEntry&& value, VmState* st, bool force) {
   if (tup.is_null()) {
     if (value.empty() && !force) {
-      return 0;
+      return;
     }
+    st->consume_tuple_gas(idx + 1);
     tup = Ref<Tuple>{true, idx + 1};
     tup.unique_write().at(idx) = std::move(value);
-    return idx + 1;
+    return;
   }
   if (tup->size() <= idx) {
     if (value.empty() && !force) {
-      return 0;
+      return;
     }
+    st->consume_tuple_gas(idx + 1);
     auto& tuple = tup.write();
     tuple.resize(idx + 1);
     tuple.at(idx) = std::move(value);
-    return idx + 1;
-  } else {
-    tup.write().at(idx) = std::move(value);
-    return (unsigned)tup->size();
+    return;
   }
+  st->consume_tuple_gas((unsigned)tup->size());
+  tup.write().at(idx) = std::move(value);
 }
 
 Stack::Stack(const Stack& old_stack, unsigned copy_elem, unsigned skip_top) {
@@ -427,6 +415,13 @@ void Stack::push_from_stack(Stack&& old_stack, unsigned copy_elem, unsigned skip
   stack.reserve(stack.size() + copy_elem);
   auto it = old_stack.stack.cend() - skip_top;
   std::move(it - copy_elem, it, std::back_inserter(stack));
+}
+
+unsigned Stack::move_from_stack_result_size(const Stack& old_stack, unsigned copy_elem) const {
+  if (copy_elem > (unsigned)old_stack.depth()) {
+    return 0;
+  }
+  return (unsigned)stack.size() + copy_elem;
 }
 
 void Stack::move_from_stack(Stack& old_stack, unsigned copy_elem) {
@@ -703,6 +698,14 @@ void Stack::push_tuple(std::vector<StackEntry>&& components) {
 
 void Stack::push_atom(Ref<Atom> atom) {
   push(std::move(atom));
+}
+
+unsigned Stack::split_top_result_size(unsigned top_cnt, unsigned drop_cnt) const {
+  unsigned n = depth();
+  if (top_cnt > n || drop_cnt > n - top_cnt) {
+    return 0;
+  }
+  return top_cnt;
 }
 
 Ref<Stack> Stack::split_top(unsigned top_cnt, unsigned drop_cnt) {

@@ -22,6 +22,7 @@
 #include "td/utils/filesystem.h"
 #include "ton/ton-io.hpp"
 #include "vm/boc.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleUpdate.h"
 #include "vm/cellslice.h"
 #include "vm/db/StaticBagOfCellsDb.h"
@@ -176,7 +177,7 @@ td::Status ShardStateQ::apply_block(BlockIdExt newid, td::Ref<BlockData> block, 
     return td::Status::Error(-666, "invalid shardchain block header for block "s + block->block_id().id.to_str());
   }
   Ref<vm::Cell> update = cs.prefetch_ref(2);  // Merkle update
-  TRY_RESULT(next_state_root, vm::MerkleUpdate::apply(root, update, hint));
+  TRY_RESULT(next_state_root, vm::AnyMerkleUpdate::apply(root, update, hint));
   if (hint != nullptr && fake_merge_) {
     hint->prev_state_cells.erase(root->get_hash());
   }

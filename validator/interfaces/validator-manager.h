@@ -381,7 +381,7 @@ class ValidatorManager : public ValidatorManagerInterface {
   virtual void on_block_accepted(BlockIdExt block_id) {
   }
 
-  virtual td::actor::Task<ReceivedBlock> send_get_block_request(BlockIdExt id, td::uint32 priority) {
+  virtual td::actor::Task<block::BlockDataWithHashes> send_get_block_request(BlockIdExt id, td::uint32 priority) {
     co_return td::Status::Error("not implemented");
   }
   virtual void send_get_zero_state_request(BlockIdExt id, td::uint32 priority,
@@ -396,9 +396,6 @@ class ValidatorManager : public ValidatorManagerInterface {
   virtual void send_get_next_key_blocks_request(BlockIdExt block_id, td::uint32 priority,
                                                 td::Promise<std::vector<BlockIdExt>> promise) = 0;
   virtual void send_block_finality_broadcast(BlockFinalityBroadcast finality, int mode) = 0;
-  virtual void send_get_out_msg_queue_proof_request(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                                    block::ImportedMsgQueueLimits limits,
-                                                    td::Promise<std::vector<td::Ref<OutMsgQueueProof>>> promise) = 0;
   virtual void send_download_archive_request(BlockSeqno mc_seqno, ShardIdFull shard_prefix, std::string tmp_dir,
                                              td::Timestamp timeout, td::Promise<std::string> promise) = 0;
 

@@ -1,9 +1,9 @@
 #include <cstdlib>
-#include <unordered_map>
 
 #include "td/actor/core/Actor.h"
 #include "td/actor/core/ActorTypeStat.h"
 #include "td/actor/core/Scheduler.h"
+#include "td/utils/HashMap.h"
 
 #ifdef __has_include
 #if __has_include(<cxxabi.h>)
@@ -78,13 +78,13 @@ void ActorTypeStatTable::append_to(ActorTypeStats &result, double inv_ticks_per_
 
 ActorTypeStatTable &ActorTypeStatRegistry::thread_table(WorkerKind kind) {
   using Tables = std::array<std::weak_ptr<ThreadTable>, WORKER_KIND_COUNT>;
-  static thread_local std::unordered_map<const ActorTypeStatRegistry *, Tables> cache;
+  static thread_local HashMap<const ActorTypeStatRegistry *, Tables> cache;
   auto it = cache.find(this);
   if (it == cache.end()) {
     for (auto cached = cache.begin(); cached != cache.end();) {
       if (std::all_of(cached->second.begin(), cached->second.end(),
                       [](const auto &table) { return table.expired(); })) {
-        cached = cache.erase(cached);
+        cache.erase(cached++);
       } else {
         ++cached;
       }

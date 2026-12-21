@@ -10,6 +10,7 @@
 #include "validator/interfaces/block.h"
 
 #include "manager-facade.h"
+#include "types.h"
 
 namespace ton::validator::consensus {
 
@@ -122,14 +123,13 @@ class ChainState : public td::CntObject {
   std::vector<BlockIdExt> block_ids() const;
   std::vector<td::Ref<BlockData>> block_data() const;
   std::vector<td::Ref<vm::Cell>> state() const;
-  BlockIdExt min_mc_block_id() const;
 
   BlockSeqno next_seqno() const;
   bool is_before_split() const;
   std::optional<BlockIdExt> as_normal() const;
   BlockIdExt assert_normal() const;
 
-  td::Ref<ChainState> apply(const BlockCandidate& candidate, td::Ref<vm::Cell> block_root = {}) const;
+  td::Ref<ChainState> apply(CandidateRef candidate) const;
 
  private:
   Tip tip_;

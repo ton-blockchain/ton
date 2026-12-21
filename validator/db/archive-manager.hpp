@@ -34,8 +34,7 @@ class ArchiveManager : public td::actor::Actor {
 
   void add_handle(BlockHandle handle, td::Promise<td::Unit> promise);
   void update_handle(BlockHandle handle, td::Promise<td::Unit> promise);
-  td::actor::Task<> move_block_to_archive(BlockHandle handle,
-                                          std::vector<std::pair<FileReference, td::BufferSlice>> files);
+  td::actor::Task<> move_block_to_archive(BlockHandle handle, BlockFiles files);
   void add_file(BlockHandle handle, FileReference ref_id, td::BufferSlice data, td::Promise<td::Unit> promise);
   void add_key_block_proof(BlockSeqno seqno, UnixTime ts, LogicalTime lt, FileReference ref_id, td::BufferSlice data,
                            td::Promise<td::Unit> promise);

@@ -232,7 +232,9 @@ overlay.broadcastTwostepSimple flags:int date:int src:PublicKey src_adnl_id:int2
 overlay.broadcastTwostepFec flags:int date:int src:PublicKey src_adnl_id:int256 certificate:overlay.Certificate data_hash:int256 data_size:int seqno:int part:bytes extra:bytes signature:bytes = overlay.Broadcast;
 overlay.broadcastTwostep.id flags:int date:int src:int256 src_adnl_id:int256 data_hash:int256 data_size:int part_size:int extra:bytes = overlay.broadcastTwostep.Id;
 overlay.broadcastTwostepSimple.toSign id:int256 data:bytes = overlay.broadcastTwostepSimple.ToSign;
+overlay.broadcastTwostepSimple.toSignV2 overlay:int256 id:int256 data:bytes = overlay.broadcastTwostepSimple.ToSign;
 overlay.broadcastTwostepFec.toSign id:int256 seqno:int part:bytes = overlay.broadcastTwostepFec.ToSign;
+overlay.broadcastTwostepFec.toSignV2 overlay:int256 id:int256 seqno:int part:bytes = overlay.broadcastTwostepFec.ToSign;
 
 ---functions---
 
@@ -256,7 +258,6 @@ overlay.db.key.nodes local_id:int256 overlay:int256 = overlay.db.Key;
 
 ---types---
 
-validatorSession.candidate src:int256 round:int root_hash:int256 data:bytes collated_data:bytes = validatorSession.Candidate;
 validatorSession.compressedCandidate flags:# src:int256 round:int root_hash:int256 decompressed_size:int data:bytes = validatorSession.Candidate;
 validatorSession.compressedCandidateV2 flags:# src:int256 round:int root_hash:int256 data:bytes = validatorSession.Candidate;
 
@@ -462,6 +463,7 @@ db.filedb.key.signatures block_id:tonNode.blockIdExt = db.filedb.Key;
 db.filedb.key.candidate id:db.candidate.id = db.filedb.Key;
 db.filedb.key.candidateRef id:tonNode.blockIdExt = db.filedb.Key;
 db.filedb.key.blockInfo block_id:tonNode.blockIdExt = db.filedb.Key;
+db.filedb.key.blockHashes block_id:tonNode.blockIdExt = db.filedb.Key;
 
 db.filedb.value key:db.filedb.Key prev:int256 next:int256 file_hash:int256 = db.filedb.Value;
 
@@ -507,7 +509,6 @@ db.files.package.value package_id:int key:Bool temp:Bool firstblocks:(vector db.
 
 db.event.blockApplied block_id:tonNode.blockIdExt = db.Event;
 db.event.blockSigned block_id:tonNode.blockIdExt = db.Event;
-db.event.blockCandidateReceived block_id:tonNode.blockIdExt = db.Event;
 
 ---functions---
 

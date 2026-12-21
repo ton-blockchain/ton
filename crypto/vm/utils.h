@@ -19,6 +19,8 @@
 #pragma once
 #include <vector>
 
+#include "td/utils/HashTableUtils.h"
+
 #include "stack.hpp"
 
 namespace vm {
@@ -28,7 +30,7 @@ td::Result<vm::StackEntry> parse_stack_entry(td::Slice str, bool prefix_only = f
 
 struct RefCellHash {
   size_t operator()(const Ref<Cell>& value) const {
-    return std::hash<const void*>()(value.get());
+    return td::TableHash<const void*>{}(value.get());
   }
 };
 

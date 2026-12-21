@@ -20,7 +20,6 @@
 #include <clocale>
 #include <limits>
 #include <locale>
-#include <unordered_map>
 #include <utility>
 
 #include "td/utils/BigNum.h"
@@ -1117,17 +1116,15 @@ class ValueB {
 
 template <template <class T> class HashT>
 static void test_hash() {
-  // Just check that the following compiles
-  AbslHashValue(Hasher(), ValueA{1});
   HashT<ValueA>()(ValueA{1});
-  std::unordered_map<ValueA, int, HashT<ValueA>> s;
+  HashMap<ValueA, int, HashT<ValueA>> s;
   s[ValueA{1}] = 1;
   HashMap<ValueA, int> su;
   su[ValueA{1}] = 1;
   HashSet<ValueA> su2;
   su2.insert(ValueA{1});
 #if TD_HAVE_ABSL
-  std::unordered_map<ValueA, int, absl::Hash<ValueA>> x;
+  HashMap<ValueA, int, absl::Hash<ValueA>> x;
   absl::flat_hash_map<ValueA, int, HashT<ValueA>> sa;
   sa[ValueA{1}] = 1;
 #endif
@@ -1142,7 +1139,6 @@ static void test_hash() {
 }
 
 TEST(Misc, Hasher) {
-  test_hash<TdHash>();
 #if TD_HAVE_ABSL
   test_hash<AbslHash>();
 #endif

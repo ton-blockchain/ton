@@ -90,29 +90,18 @@ struct MergeOperatorAddCellRefcnt : public rocksdb::MergeOperator {
   }
   bool FullMergeV2(const MergeOperationInput& merge_in, MergeOperationOutput* merge_out) const override {
     CHECK(merge_in.existing_value);
-    auto& value = *merge_in.existing_value;
-    CHECK(merge_in.operand_list.size() >= 1);
-    td::Slice diff;
-    std::string diff_buf;
-    if (merge_in.operand_list.size() == 1) {
-      diff = to_td(merge_in.operand_list[0]);
-    } else {
-      diff_buf = merge_in.operand_list[0].ToString();
-      for (size_t i = 1; i < merge_in.operand_list.size(); ++i) {
-        vm::CellStorer::merge_refcnt_diffs(diff_buf, to_td(merge_in.operand_list[i]));
-      }
-      diff = diff_buf;
+    CHECK(!merge_in.operand_list.empty());
+    // The total change can exceed int64 even when every intermediate count fits uint64.
+    merge_out->new_value = merge_in.existing_value->ToString();
+    for (const auto& operand : merge_in.operand_list) {
+      vm::CellStorer::merge_value_and_refcnt_diff(merge_out->new_value, to_td(operand));
     }
-
-    merge_out->new_value = value.ToString();
-    vm::CellStorer::merge_value_and_refcnt_diff(merge_out->new_value, diff);
     return true;
   }
   bool PartialMerge(const rocksdb::Slice& /*key*/, const rocksdb::Slice& left, const rocksdb::Slice& right,
                     std::string* new_value, rocksdb::Logger* logger) const override {
     *new_value = left.ToString();
-    vm::CellStorer::merge_refcnt_diffs(*new_value, to_td(right));
-    return true;
+    return vm::CellStorer::merge_refcnt_diffs(*new_value, to_td(right));
   }
 };
 

@@ -42,8 +42,8 @@ class RootDb : public Db {
 
   void start_up() override;
 
-  void store_block_data(BlockHandle handle, td::Ref<BlockData> block, td::Promise<td::Unit> promise) override;
-  void get_block_data(ConstBlockHandle handle, td::Promise<td::Ref<BlockData>> promise) override;
+  td::actor::Task<> store_block_data(BlockHandle handle, td::Ref<BlockData> block) override;
+  td::actor::Task<Ref<BlockData>> get_block_data(ConstBlockHandle handle) override;
 
   void store_block_signatures(BlockHandle handle, td::Ref<block::BlockSignatureSet> data, Ref<block::ValidatorSet> vset,
                               td::Promise<td::Unit> promise) override;

@@ -106,6 +106,10 @@ struct QuicConnectionId {
     return as_slice() == other.as_slice();
   }
 
+  friend td::Slice table_hash_bytes(const QuicConnectionId& cid) {
+    return cid.as_slice();
+  }
+
  private:
   td::MutableSlice as_mutable_slice() {
     return {data_, datalen_};

@@ -683,9 +683,10 @@ td::actor::Task<QuerySender> FullNodeImpl::get_query_sender(ShardIdFull shard_id
   co_return R.move_as_ok();
 }
 
-td::actor::Task<ReceivedBlock> FullNodeImpl::download_block(BlockIdExt id, td::uint32 priority, td::Timestamp timeout) {
+td::actor::Task<block::BlockDataWithHashes> FullNodeImpl::download_block(BlockIdExt id, td::uint32 priority,
+                                                                         td::Timestamp timeout) {
   auto query_sender = co_await get_query_sender(id.shard_full());
-  auto [task, promise] = td::actor::StartedTask<ReceivedBlock>::make_bridge();
+  auto [task, promise] = td::actor::StartedTask<block::BlockDataWithHashes>::make_bridge();
   td::actor::create_actor<DownloadBlockNew>(PSTRING() << "downloadreq" << id.id, id, query_sender, priority, timeout,
                                             validator_manager_, std::move(promise))
       .release();
@@ -951,12 +952,12 @@ void FullNodeImpl::process_block_finality_broadcast(BlockFinalityBroadcast final
 }
 
 void FullNodeImpl::process_block_candidate_broadcast(BlockIdExt block_id, CatchainSeqno cc_seqno,
-                                                     td::uint32 validator_set_hash, td::BufferSlice data,
+                                                     td::uint32 validator_set_hash, block::BlockDataWithHashes data,
                                                      BroadcastSource source, bool send_to_custom) {
   VLOG(full_node, WARNING) << "Broadcast receive type=candidate block_id=" << block_id
-                           << " overlay=" << broadcast_overlay_name(source) << " data_size=" << data.size();
+                           << " overlay=" << broadcast_overlay_name(source) << " data_size=" << data.data.size();
   if (send_to_custom) {
-    send_block_candidate_broadcast_to_custom_overlays(block_id, cc_seqno, validator_set_hash, data);
+    send_block_candidate_broadcast_to_custom_overlays(block_id, cc_seqno, validator_set_hash, data.data);
   }
   if (opts_.public_rebroadcast_enabled_ &&
       (source == BroadcastSource::protected_overlay || source == BroadcastSource::custom_overlay)) {
@@ -966,7 +967,7 @@ void FullNodeImpl::process_block_candidate_broadcast(BlockIdExt block_id, Catcha
     if (!public_rebroadcasted_candidates_.contains(block_id)) {
       public_rebroadcasted_candidates_.put(block_id, {});
       record_public_rebroadcast(block_id, PublicRebroadcastType::candidate, rebroadcast_source);
-      send_block_candidate(block_id, cc_seqno, validator_set_hash, data.clone(), broadcast_mode_public);
+      send_block_candidate(block_id, cc_seqno, validator_set_hash, data.data.clone(), broadcast_mode_public);
     }
   }
   td::actor::send_closure(validator_manager_, &ValidatorManagerInterface::add_cached_block_data, block_id, cc_seqno,
@@ -1219,7 +1220,7 @@ void FullNodeImpl::start_up() {
       td::actor::send_closure(id_, &FullNodeImpl::send_block_finality_broadcast, std::move(finality), mode);
     }
     void download_block(BlockIdExt id, td::uint32 priority, td::Timestamp timeout,
-                        td::Promise<ReceivedBlock> promise) override {
+                        td::Promise<block::BlockDataWithHashes> promise) override {
       td::actor::send_closure(id_, &FullNodeImpl::download_block, id, priority, timeout, std::move(promise));
     }
     void download_zero_state(BlockIdExt id, td::uint32 priority, td::Timestamp timeout,
@@ -1251,12 +1252,6 @@ void FullNodeImpl::start_up() {
       td::actor::send_closure(id_, &FullNodeImpl::download_archive, masterchain_seqno, shard_prefix, std::move(tmp_dir),
                               timeout, std::move(promise));
     }
-    void download_out_msg_queue_proof(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                      block::ImportedMsgQueueLimits limits, td::Timestamp timeout,
-                                      td::Promise<std::vector<td::Ref<OutMsgQueueProof>>> promise) override {
-      promise.set_error(td::Status::Error("not implemented"));
-    }
-
     void new_key_block(BlockHandle handle) override {
       td::actor::send_closure(id_, &FullNodeImpl::new_key_block, std::move(handle));
     }

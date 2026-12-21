@@ -21,7 +21,7 @@
 #include "validator/fabric.h"
 #include "validator/impl/external-message.hpp"
 #include "vm/boc.h"
-#include "vm/cells/MerkleUpdate.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/dict.h"
 
 namespace bench::collation {
@@ -392,9 +392,9 @@ td::Result<CandidateFacts> inspect_candidate(const ton::BlockCandidate& candidat
   if (previous_state_root.is_null()) {
     return td::Status::Error("candidate previous state root is null");
   }
-  TRY_STATUS(vm::MerkleUpdate::validate(facts.block.state_update));
-  TRY_STATUS(vm::MerkleUpdate::may_apply(previous_state_root, facts.block.state_update));
-  TRY_RESULT(successor, vm::MerkleUpdate::apply(previous_state_root, facts.block.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::unpack_validate_header(facts.block.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::may_apply(previous_state_root, facts.block.state_update));
+  TRY_RESULT(successor, vm::AnyMerkleUpdate::apply(previous_state_root, facts.block.state_update));
   TRY_STATUS(verify_canonical_full_state(candidate.id, successor, "candidate successor state"));
   facts.successor_state_root = successor->get_hash().bits();
   TRY_RESULT(sidecar, parse_collated_data(candidate.collated_data.as_slice(), full_collated));
@@ -501,10 +501,8 @@ td::Status verify_block_state_target(const ton::BlockIdExt& block_id, const td::
     return td::Status::Error("block artifact header does not reproduce its id");
   }
   TRY_STATUS(verify_canonical_full_shard_ident(info.shard, block_id.id.workchain, "block artifact header"));
-  TRY_STATUS(vm::MerkleUpdate::validate(block_record.state_update));
-  vm::CellSlice update{vm::NoVm(), block_record.state_update};
-  if (!update.is_valid() || update.special_type() != vm::Cell::SpecialType::MerkleUpdate || update.size_refs() != 2 ||
-      update.prefetch_ref(1)->get_hash(0) != state_root->get_hash()) {
+  TRY_RESULT(update, vm::AnyMerkleUpdate::unpack_validate_header(block_record.state_update));
+  if (update.new_hash != state_root->get_hash().as_bits256()) {
     return td::Status::Error("block Merkle update target does not match the supplied state root");
   }
   return td::Status::OK();

@@ -289,7 +289,7 @@ class ValidatorManagerInterface : public td::actor::Actor {
     virtual void send_block_finality_broadcast(BlockFinalityBroadcast finality, int mode) {
     }
     virtual void download_block(BlockIdExt block_id, td::uint32 priority, td::Timestamp timeout,
-                                td::Promise<ReceivedBlock> promise) {
+                                td::Promise<block::BlockDataWithHashes> promise) {
     }
     virtual void download_zero_state(BlockIdExt block_id, td::uint32 priority, td::Timestamp timeout,
                                      td::Promise<td::BufferSlice> promise) {
@@ -310,10 +310,6 @@ class ValidatorManagerInterface : public td::actor::Actor {
     virtual void download_archive(BlockSeqno masterchain_seqno, ShardIdFull shard_prefix, std::string tmp_dir,
                                   td::Timestamp timeout, td::Promise<std::string> promise) {
     }
-    virtual void download_out_msg_queue_proof(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                              block::ImportedMsgQueueLimits limits, td::Timestamp timeout,
-                                              td::Promise<std::vector<td::Ref<OutMsgQueueProof>>> promise) {
-    }
     virtual void new_key_block(BlockHandle handle) {
     }
   };
@@ -329,7 +325,7 @@ class ValidatorManagerInterface : public td::actor::Actor {
   virtual void validate_block_proof_link(BlockIdExt block_id, td::BufferSlice proof, td::Promise<td::Unit> promise) = 0;
   virtual void validate_block_proof_rel(BlockIdExt block_id, BlockIdExt rel_block_id, td::BufferSlice proof,
                                         td::Promise<td::Unit> promise) = 0;
-  virtual void got_next_masterchain_block(ReceivedBlock block, td::Promise<BlockHandle> promise) = 0;
+  virtual void got_next_masterchain_block(Ref<BlockData> block, td::Promise<BlockHandle> promise) = 0;
 
   //virtual void create_validate_block(BlockId block, td::BufferSlice data, td::Promise<Block> promise) = 0;
   virtual void sync_complete(td::Promise<td::Unit> promise) = 0;
@@ -355,7 +351,7 @@ class ValidatorManagerInterface : public td::actor::Actor {
                                           td::Promise<td::BufferSlice> promise) = 0;
   virtual void get_previous_persistent_state_files(
       BlockSeqno cur_mc_seqno, td::Promise<std::vector<std::pair<std::string, ShardIdFull>>> promise) = 0;
-  virtual void get_cached_candidate_data(BlockIdExt id, td::Promise<td::BufferSlice> promise) {
+  virtual void get_cached_candidate_data(BlockIdExt id, td::Promise<block::BlockDataWithHashes> promise) {
     promise.set_error(td::Status::Error("not implemented"));
   }
   virtual void get_block_proof(BlockHandle handle, td::Promise<td::BufferSlice> promise) = 0;
@@ -375,8 +371,8 @@ class ValidatorManagerInterface : public td::actor::Actor {
   virtual void new_shard_block_description_broadcast(BlockIdExt block_id, CatchainSeqno cc_seqno,
                                                      td::BufferSlice data) {
   }
-  virtual td::actor::Task<> add_cached_block_data(BlockIdExt block_id, CatchainSeqno cc_seqno, td::BufferSlice data,
-                                                  BroadcastSource source) {
+  virtual td::actor::Task<> add_cached_block_data(BlockIdExt block_id, CatchainSeqno cc_seqno,
+                                                  block::BlockDataWithHashes data, BroadcastSource source) {
     co_return td::Unit{};
   }
   virtual td::actor::Task<> got_block_finality(BlockIdExt block_id, Ref<block::BlockSignatureSet> sig_set,
@@ -444,10 +440,6 @@ class ValidatorManagerInterface : public td::actor::Actor {
   virtual void add_collator(adnl::AdnlNodeIdShort id) {
   }
   virtual void del_collator(adnl::AdnlNodeIdShort id) {
-  }
-
-  virtual void add_out_msg_queue_proof(ShardIdFull dst_shard, td::Ref<OutMsgQueueProof> proof) {
-    LOG(ERROR) << "Unimplemented add_out_msg_queu_proof - ignore broadcast";
   }
 
   virtual void add_shard_block_retainer(adnl::AdnlNodeIdShort id) {

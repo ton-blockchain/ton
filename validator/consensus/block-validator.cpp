@@ -67,6 +67,7 @@ class BlockValidatorImpl : public td::actor::SpawnsWith<Bus>, public td::actor::
   td::actor::Task<ValidateCandidateResult> process(BusHandle, std::shared_ptr<ValidationRequest> event) {
     auto& bus = *owning_bus();
 
+    CO_TRY(event->cancellation_token.check());
     owning_bus().publish<TraceEvent>(stats::ValidationStarted::create(event->candidate->id));
 
     auto empty_fn = [&](BlockIdExt block) -> td::actor::Task<ValidateCandidateResult> {
@@ -107,6 +108,7 @@ class BlockValidatorImpl : public td::actor::SpawnsWith<Bus>, public td::actor::
           .require_full_collated_data = bus.config.full_collated_data_enabled,
           .prev_block_state_roots = event->prev_state_roots,
           .candidate_roots = event->candidate->roots,
+          .cancellation_token = event->cancellation_token,
       };
       auto result = co_await td::actor::ask(bus.manager, &ManagerFacade::validate_block_candidate, block.clone(),
                                             std::move(validate_params), td::Timestamp::in(60.0));

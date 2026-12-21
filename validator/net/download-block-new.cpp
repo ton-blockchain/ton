@@ -34,14 +34,13 @@ namespace fullnode {
 DownloadBlockNew::DownloadBlockNew(BlockIdExt block_id, QuerySender query_sender, td::uint32 priority,
                                    td::Timestamp timeout,
                                    td::actor::ActorId<ValidatorManagerInterface> validator_manager,
-                                   td::Promise<ReceivedBlock> promise)
+                                   td::Promise<block::BlockDataWithHashes> promise)
     : block_id_(block_id)
     , query_sender_(std::move(query_sender))
     , priority_(priority)
     , timeout_(timeout)
     , validator_manager_(validator_manager)
     , promise_(std::move(promise))
-    , block_{block_id_, td::BufferSlice()}
     , allow_partial_proof_{!block_id_.is_masterchain()} {
 }
 
@@ -90,16 +89,14 @@ void DownloadBlockNew::start_up() {
 void DownloadBlockNew::got_block_handle(BlockHandle handle) {
   handle_ = std::move(handle);
 
-  if ((handle_->inited_proof() || (handle_->inited_proof_link() && allow_partial_proof_) || skip_proof_) &&
-      handle_->received()) {
-    CHECK(block_.id == block_id_);
+  if ((handle_->inited_proof() || (handle_->inited_proof_link() && allow_partial_proof_)) && handle_->received()) {
     CHECK(handle_->id() == block_id_);
     auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<td::Ref<BlockData>> R) {
       if (R.is_error()) {
         td::actor::send_closure(SelfId, &DownloadBlockNew::abort_query,
                                 R.move_as_error_prefix("failed to get from db: "));
       } else {
-        td::actor::send_closure(SelfId, &DownloadBlockNew::got_data_from_db, R.move_as_ok()->data());
+        td::actor::send_closure(SelfId, &DownloadBlockNew::got_data_from_db, R.move_as_ok()->data_with_hashes());
       }
     });
     td::actor::send_closure(validator_manager_, &ValidatorManagerInterface::get_block_data_from_db, handle_,
@@ -151,10 +148,9 @@ void DownloadBlockNew::got_data(td::BufferSlice data) {
   }
 
   BlockIdExt id;
-  td::BufferSlice proof, block_data;
+  td::BufferSlice proof;
   bool is_link;
-  td::Status S =
-      deserialize_block_full(*f, id, proof, block_data, is_link, overlay::Overlays::max_fec_broadcast_size());
+  td::Status S = deserialize_block_full(*f, id, proof, block_, is_link, overlay::Overlays::max_fec_broadcast_size());
   if (S.is_error()) {
     abort_query(S.move_as_error_prefix("cannot deserialize block: "));
     return;
@@ -166,12 +162,6 @@ void DownloadBlockNew::got_data(td::BufferSlice data) {
   }
   if (id != block_id_) {
     abort_query(td::Status::Error(ErrorCode::protoviolation, "received data for wrong block"));
-    return;
-  }
-  block_.id = id;
-  block_.data = std::move(block_data);
-  if (td::sha256_bits256(block_.data.as_slice()) != id.file_hash) {
-    abort_query(td::Status::Error(ErrorCode::protoviolation, "received data with bad hash"));
     return;
   }
 
@@ -191,13 +181,13 @@ void DownloadBlockNew::got_data(td::BufferSlice data) {
   }
 }
 
-void DownloadBlockNew::got_data_from_db(td::BufferSlice data) {
-  block_.data = std::move(data);
+void DownloadBlockNew::got_data_from_db(block::BlockDataWithHashes data) {
+  block_ = std::move(data);
   finish_query();
 }
 
 void DownloadBlockNew::checked_block_proof() {
-  VLOG(full_node, WARNING) << "Block data receive type=query block_id=" << block_.id
+  VLOG(full_node, WARNING) << "Block data receive type=query block_id=" << block_id_
                            << " data_size=" << block_.data.size();
   finish_query();
 }

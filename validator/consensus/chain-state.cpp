@@ -9,6 +9,7 @@
 #include "td/utils/format.h"
 #include "ton/ton-io.hpp"
 #include "validator/fabric.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 
 #include "chain-state.h"
 
@@ -106,25 +107,25 @@ BlockIdExt ChainState::assert_normal() const {
 }
 #endif
 
-td::Ref<ChainState> ChainState::apply(const BlockCandidate& candidate, td::Ref<vm::Cell> block_root) const {
+td::Ref<ChainState> ChainState::apply(CandidateRef candidate) const {
   try {
-    auto block = create_block(candidate.id, candidate.data.clone(), std::move(block_root)).move_as_ok();
+    auto block = candidate->create_block().ensure().move_as_ok();
 
     block::gen::Block::Record rec;
     bool rc = block::gen::unpack_cell(block->root_cell(), rec);
-    LOG_CHECK(rc) << "Failed to unpack block " << candidate.id;
+    LOG_CHECK(rc) << "Failed to unpack block " << candidate->block_id();
 
-    auto state = vm::MerkleUpdate::apply(root_, rec.state_update).ensure().move_as_ok();
+    auto state = vm::AnyMerkleUpdate::apply(root_, rec.state_update).ensure().move_as_ok();
 
     return td::Ref<ChainState>(new ChainState{NormalTip{block, state}}, td::Ref<ChainState>::acquire_t{});
   } catch (vm::CellBuilder::CellCreateError& e) {
-    LOG(FATAL) << "Failed to apply Merkle update of " << candidate.id << ": CellCreateError";
+    LOG(FATAL) << "Failed to apply Merkle update of " << candidate->block_id() << ": CellCreateError";
     unreachable();
   } catch (vm::CellBuilder::CellWriteError& e) {
-    LOG(FATAL) << "Failed to apply Merkle update of " << candidate.id << ": CellWriteError";
+    LOG(FATAL) << "Failed to apply Merkle update of " << candidate->block_id() << ": CellWriteError";
     unreachable();
   } catch (vm::VmError& e) {
-    LOG(FATAL) << "Failed to apply block " << candidate.id << ": VmError: " << e.as_status();
+    LOG(FATAL) << "Failed to apply block " << candidate->block_id() << ": VmError: " << e.as_status();
     unreachable();
   }
 }

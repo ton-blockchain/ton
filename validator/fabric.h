@@ -21,10 +21,10 @@
 #include "interfaces/db.h"
 #include "interfaces/validator-manager.h"
 #include "td/actor/coro_utils.h"
+#include "td/utils/CancellationToken.h"
 
 #include "candidate-roots.h"
 #include "validator.h"
-
 namespace ton {
 
 namespace validator {
@@ -78,6 +78,8 @@ struct ValidateParams {
 
   // Optional roots retained from candidate deserialization
   CandidateRootsRef candidate_roots = {};
+
+  td::CancellationToken cancellation_token = {};
 };
 
 td::actor::ActorOwn<Db> create_db_actor(td::actor::ActorId<ValidatorManager> manager, std::string db_root_,
@@ -86,7 +88,8 @@ td::actor::ActorOwn<LiteServerCache> create_liteserver_cache_actor(td::actor::Ac
                                                                    std::string db_root);
 
 td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, td::BufferSlice data, td::Ref<vm::Cell> root = {});
-td::Result<td::Ref<BlockData>> create_block(ReceivedBlock data);
+td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, block::BlockDataWithHashes data,
+                                            td::Ref<vm::Cell> root = {});
 td::Result<td::Ref<Proof>> create_proof(BlockIdExt masterchain_block_id, td::BufferSlice proof);
 td::Result<td::Ref<ProofLink>> create_proof_link(BlockIdExt block_id, td::BufferSlice proof);
 td::Result<td::Ref<ShardState>> create_shard_state(BlockIdExt block_id, td::BufferSlice data);

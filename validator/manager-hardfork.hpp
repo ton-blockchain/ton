@@ -98,7 +98,7 @@ class ValidatorManagerImpl : public ValidatorManager {
                                 td::Promise<td::Unit> promise) override {
     UNREACHABLE();
   }
-  void got_next_masterchain_block(ReceivedBlock block, td::Promise<BlockHandle> promise) override {
+  void got_next_masterchain_block(Ref<BlockData> block, td::Promise<BlockHandle> promise) override {
     UNREACHABLE();
   }
   //void create_validate_block(BlockId block, td::BufferSlice data, td::Promise<Block> promise) = 0;
@@ -321,11 +321,6 @@ class ValidatorManagerImpl : public ValidatorManager {
     UNREACHABLE();
   }
   void send_block_finality_broadcast(BlockFinalityBroadcast finality, int mode) override {
-  }
-  void send_get_out_msg_queue_proof_request(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                            block::ImportedMsgQueueLimits limits,
-                                            td::Promise<std::vector<td::Ref<OutMsgQueueProof>>> promise) override {
-    UNREACHABLE();
   }
   void send_download_archive_request(BlockSeqno mc_seqno, ShardIdFull shard_prefix, std::string tmp_dir,
                                      td::Timestamp timeout, td::Promise<std::string> promise) override {

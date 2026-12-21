@@ -14,7 +14,7 @@
 #include "vm/boc.h"
 #include "vm/cells/CellBuilder.h"
 #include "vm/cells/CellSlice.h"
-#include "vm/cells/MerkleUpdate.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/dict.h"
 
 namespace bench::collation {
@@ -671,9 +671,9 @@ td::Status apply_masterchain_bootstrap(Fixture& fixture, const ton::BlockCandida
       !tlb::csr_unpack(previous_extra.r1.validator_info, previous_validator_info)) {
     return td::Status::Error("cannot unpack pre-bootstrap masterchain validator info");
   }
-  TRY_STATUS(vm::MerkleUpdate::validate(block_record.state_update));
-  TRY_STATUS(vm::MerkleUpdate::may_apply(previous_root, block_record.state_update));
-  TRY_RESULT(next_root, vm::MerkleUpdate::apply(previous_root, block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::unpack_validate_header(block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::may_apply(previous_root, block_record.state_update));
+  TRY_RESULT(next_root, vm::AnyMerkleUpdate::apply(previous_root, block_record.state_update));
   TRY_STATUS(verify_bootstrapped_masterchain_config(next_root, previous_validator_info.catchain_seqno));
   {
     block::ShardState unpacked;

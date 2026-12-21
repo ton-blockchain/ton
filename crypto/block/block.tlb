@@ -322,6 +322,8 @@ transaction$0111 account_addr:bits256 lt:uint64
 update_hashes#72 {X:Type} old_hash:bits256 new_hash:bits256
   = HASH_UPDATE X;
 !merkle_proof#03 {X:Type} virtual_hash:bits256 depth:uint16 virtual_root:^X = MERKLE_PROOF X;
+compact_merkle_update#04 {X:Type} old_hash:bits256 new_hash:bits256 old_depth:uint16 new_depth:uint16
+  old_compact:^Cell new:^(MERKLE_PROOF X) = CompactMerkleUpdate X;
 
 acc_trans#5 account_addr:bits256
             transactions:(HashmapAug 64 ^Transaction CurrencyCollection)
@@ -471,7 +473,7 @@ block_info#9bc7a987 version:uint32
   after_split:(## 1)
   want_split:Bool want_merge:Bool
   key_block:Bool vert_seqno_incr:(## 1)
-  flags:(## 8) { flags <= 1 }
+  flags:(## 8) { flags <= 3 }
   seq_no:# vert_seq_no:# { vert_seq_no >= vert_seqno_incr }
   { prev_seq_no:# } { ~prev_seq_no + 1 = seq_no }
   shard:ShardIdent gen_utime:uint32
@@ -491,7 +493,7 @@ prev_blks_info$_ prev1:^ExtBlkRef prev2:^ExtBlkRef = BlkPrevInfo 1;
 
 block#11ef55aa global_id:int32
   info:^BlockInfo value_flow:^ValueFlow
-  state_update:^(MERKLE_UPDATE ShardState)
+  state_update:^Cell  // ^(MERKLE_UPDATE ShardState) or ^(CompactMerkleUpdate ShardState)
   extra:^BlockExtra = Block;
 
 block_extra in_msg_descr:^InMsgDescr

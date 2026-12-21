@@ -100,6 +100,10 @@ class PackageWriter : public td::actor::Actor {
   void sync_now();
 };
 
+struct BlockFiles {
+  td::optional<td::BufferSlice> data, boc_hashes, proof, proof_link;
+};
+
 class ArchiveLru;
 
 class ArchiveSlice : public td::actor::Actor {
@@ -113,7 +117,7 @@ class ArchiveSlice : public td::actor::Actor {
 
   void add_handle(BlockHandle handle, td::Promise<td::Unit> promise);
   void update_handle(BlockHandle handle, td::Promise<td::Unit> promise);
-  td::actor::Task<> add_block(BlockHandle handle, std::vector<std::pair<FileReference, td::BufferSlice>> files);
+  td::actor::Task<> add_block(BlockHandle handle, BlockFiles files);
   void add_file(BlockHandle handle, FileReference ref_id, td::BufferSlice data, td::Promise<td::Unit> promise);
   void get_handle(BlockIdExt block_id, td::Promise<BlockHandle> promise);
   void get_temp_handle(BlockIdExt block_id, td::Promise<ConstBlockHandle> promise);
@@ -157,6 +161,11 @@ class ArchiveSlice : public td::actor::Actor {
   void add_file_cont(size_t idx, FileReference ref_id, td::uint64 offset, td::uint64 size,
                      td::Promise<td::Unit> promise);
 
+  td::actor::StartedTask<> add_files_to_package(td::uint32 idx,
+                                                std::vector<std::pair<FileReference, td::BufferSlice>> files);
+  void add_files_to_package_cont(td::uint32 idx, std::vector<td::Bits256> file_keys,
+                                 std::pair<std::vector<td::uint64>, td::uint64> result, td::Promise<> promise);
+
   /* ltdb */
   td::BufferSlice get_db_key_lt_desc(ShardIdFull shard);
   td::BufferSlice get_db_key_lt_el(ShardIdFull shard, td::uint32 idx);
@@ -191,11 +200,11 @@ class ArchiveSlice : public td::actor::Actor {
 
   struct PackageInfo {
     PackageInfo(std::shared_ptr<Package> package, td::actor::ActorOwn<PackageWriter> writer, BlockSeqno seqno,
-                ShardIdFull shard_prefix, std::string path, td::uint32 idx, td::uint32 version)
+                std::optional<ShardIdFull> shard_or_extra, std::string path, td::uint32 idx, td::uint32 version)
         : package(std::move(package))
         , writer(std ::move(writer))
         , seqno(seqno)
-        , shard_prefix(shard_prefix)
+        , shard_or_extra(shard_or_extra)
         , path(std::move(path))
         , idx(idx)
         , version(version) {
@@ -203,20 +212,32 @@ class ArchiveSlice : public td::actor::Actor {
     std::shared_ptr<Package> package;
     td::actor::ActorOwn<PackageWriter> writer;
     BlockSeqno seqno;
-    ShardIdFull shard_prefix;
+    std::optional<ShardIdFull> shard_or_extra;
     std::string path;
     td::uint32 idx;
     td::uint32 version;
+
+    ShardIdFull shard_prefix() const {
+      CHECK(shard_or_extra);
+      return shard_or_extra.value();
+    }
+    bool is_extra() const {
+      return !shard_or_extra;
+    }
   };
   std::vector<std::unique_ptr<PackageInfo>> packages_;
-  std::map<std::pair<BlockSeqno, ShardIdFull>, td::uint32> id_to_package_;
+  std::map<std::pair<BlockSeqno, std::optional<ShardIdFull>>, td::uint32> id_to_package_;
 
   std::map<ShardIdFull, BlockSeqno> temp_max_seqnos_;
   bool temp_max_seqnos_ready_ = false;
 
-  td::Result<PackageInfo *> choose_package(BlockSeqno masterchain_seqno, ShardIdFull shard_prefix, bool force);
+  td::Result<PackageInfo *> choose_package(BlockSeqno masterchain_seqno, std::optional<ShardIdFull> shard_or_extra,
+                                           bool force);
+  td::Result<PackageInfo *> choose_extra_package(const ConstBlockHandle &handle, bool force);
   td::Result<PackageInfo *> choose_package(const ConstBlockHandle &handle, bool force);
-  void add_package(BlockSeqno masterchain_seqno, ShardIdFull shard_prefix, td::uint64 size, td::uint32 version);
+  td::Result<std::pair<PackageInfo *, td::uint64>> get_file_location(ConstBlockHandle handle, FileReference ref_id);
+  void add_package(BlockSeqno masterchain_seqno, std::optional<ShardIdFull> shard_or_extra, td::uint64 size,
+                   td::uint32 version);
   void truncate_shard(BlockSeqno masterchain_seqno, ShardIdFull shard, td::uint32 cutoff_seqno, Package *pack);
   bool truncate_block(BlockSeqno masterchain_seqno, BlockIdExt block_id, td::uint32 cutoff_seqno, Package *pack);
 

@@ -17,6 +17,7 @@
     Copyright 2017-2020 Telegram Systems LLP
 */
 #pragma once
+#include "block/block.h"
 #include "ton/ton-types.h"
 #include "vm/cells.h"
 
@@ -29,6 +30,7 @@ class BlockData : public td::CntObject {
   virtual ~BlockData() = default;
 
   virtual td::BufferSlice data() const = 0;
+  virtual block::BlockDataWithHashes data_with_hashes() const = 0;
   virtual FileHash file_hash() const = 0;
   virtual BlockIdExt block_id() const = 0;
   virtual td::Ref<vm::Cell> root_cell() const = 0;

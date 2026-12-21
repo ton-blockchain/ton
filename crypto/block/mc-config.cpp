@@ -39,6 +39,7 @@
 #include "ton/ton-io.hpp"
 #include "ton/ton-shard.h"
 #include "ton/ton-types.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/dict.h"
 
 #include "mc-config.h"
@@ -1036,14 +1037,8 @@ Ref<McShardDescr> McShardDescr::from_block(Ref<vm::Cell> block_root, Ref<vm::Cel
         shard.deserialize(info.shard.write()))) {
     return {};
   }
-  // TODO: use a suitable vm::MerkleUpdate method here
-  vm::CellSlice cs(vm::NoVm(), rec.state_update);
-  if (!cs.is_valid() || cs.special_type() != vm::Cell::SpecialType::MerkleUpdate) {
-    LOG(ERROR) << "state update in a block is not a Merkle update";
-    return {};
-  }
-  if (cs.size_refs() != 2 || cs.prefetch_ref(1)->get_hash(0) != state_root->get_hash()) {
-    LOG(ERROR) << "invalid Merkle update for block state : resulting state hash mismatch";
+  if (auto S = vm::AnyMerkleUpdate::check_new_root(state_root, rec.state_update); S.is_error()) {
+    LOG(ERROR) << "invalid Merkle update for block state: " << S;
     return {};
   }
   ton::RootHash rhash = block_root->get_hash().bits();

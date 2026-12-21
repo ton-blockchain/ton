@@ -440,12 +440,14 @@ struct GeneratedCandidate {
   // Zero means an older or synthetic producer did not provide the timestamp.
   double collated_at_monotonic = 0.0;
   td::PersistentTreap<td::Bits256, td::Unit> processed_external_messages = {};
+  td::optional<td::BufferSlice> boc_hashes = {};
 
   GeneratedCandidate clone() const {
     return GeneratedCandidate{
         .candidate = candidate.clone(),
         .collated_at_monotonic = collated_at_monotonic,
         .processed_external_messages = processed_external_messages,
+        .boc_hashes = boc_hashes.clone(),
     };
   }
 };
@@ -482,6 +484,10 @@ struct NewConsensusConfig {
   td::uint32 slots_per_leader_window = 4;
 
   bool full_collated_data_enabled = false;
+
+  bool twostep_sign_overlay_id() const {
+    return protocol_version >= 3;
+  }
 
   // When adding a new noncritical parameters, also add it to consensus.simplex.noncriticalParams TL scheme
   // clang-format off

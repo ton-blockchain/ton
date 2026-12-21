@@ -63,7 +63,7 @@
 namespace bench {
 namespace {
 
-constexpr td::int32 kRefcnt = 1 << 30;
+constexpr td::uint64 kRefcnt = 1 << 30;
 
 // Expected empty-state root hash for gen_utime=1700000000 (self-test e).
 // Produced by the python tontester zerostate builder: a script replicating

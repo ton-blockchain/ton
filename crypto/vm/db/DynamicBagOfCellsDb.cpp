@@ -52,8 +52,8 @@ struct CellInfo {
   bool was_dfs_new_cells{false};
   bool was{false};
 
-  td::int32 db_refcnt{0};
-  td::int32 refcnt_diff{0};
+  td::uint64 db_refcnt{0};
+  td::int64 refcnt_diff{0};
   Ref<Cell> cell;
   Cell::Hash key() const {
     return cell->get_hash();
@@ -477,7 +477,7 @@ class DynamicBagOfCellsDbImpl : public DynamicBagOfCellsDb, private ExtCellCreat
   }
 
   void dfs_new_cells(CellInfo &info) {
-    info.refcnt_diff++;
+    info.refcnt_diff = add_refcnt_diffs(info.refcnt_diff, 1);
     if (!info.was) {
       info.was = true;
       visited_.push_back(&info);
@@ -497,7 +497,7 @@ class DynamicBagOfCellsDbImpl : public DynamicBagOfCellsDb, private ExtCellCreat
   }
 
   void dfs_old_cells(CellInfo &info) {
-    info.refcnt_diff--;
+    info.refcnt_diff = add_refcnt_diffs(info.refcnt_diff, -1);
     if (!info.was) {
       info.was = true;
       visited_.push_back(&info);
@@ -505,9 +505,7 @@ class DynamicBagOfCellsDbImpl : public DynamicBagOfCellsDb, private ExtCellCreat
 
     load_cell(info);
 
-    auto new_refcnt = info.refcnt_diff + info.db_refcnt;
-    CHECK(new_refcnt >= 0);
-    if (new_refcnt != 0) {
+    if (apply_refcnt_diff(info.db_refcnt, info.refcnt_diff) != 0) {
       return;
     }
 
@@ -539,7 +537,7 @@ class DynamicBagOfCellsDbImpl : public DynamicBagOfCellsDb, private ExtCellCreat
     load_cell(info);
 
     auto loaded_cell = info.cell->load_cell().move_as_ok();
-    if (info.db_refcnt + info.refcnt_diff == 0) {
+    if (apply_refcnt_diff(info.db_refcnt, info.refcnt_diff) == 0) {
       CHECK(info.in_db);
       // erase
       stats_diff_.cells_total_count--;
@@ -564,7 +562,7 @@ class DynamicBagOfCellsDbImpl : public DynamicBagOfCellsDb, private ExtCellCreat
     }
     CHECK(info.sync_with_db);
 
-    info.db_refcnt += info.refcnt_diff;
+    info.db_refcnt = apply_refcnt_diff(info.db_refcnt, info.refcnt_diff);
     info.refcnt_diff = 0;
 
     if (info.db_refcnt == 0) {
@@ -877,13 +875,11 @@ class DynamicBagOfCellsDbImpl : public DynamicBagOfCellsDb, private ExtCellCreat
         return;
       }
     }
-    info.refcnt_diff--;
+    info.refcnt_diff = add_refcnt_diffs(info.refcnt_diff, -1);
     if (!info.sync_with_db) {
       return;
     }
-    auto new_refcnt = info.refcnt_diff + info.db_refcnt;
-    CHECK(new_refcnt >= 0);
-    if (new_refcnt != 0) {
+    if (apply_refcnt_diff(info.db_refcnt, info.refcnt_diff) != 0) {
       return;
     }
 

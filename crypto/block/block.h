@@ -288,12 +288,14 @@ struct BlockLimitStatus {
   td::uint64 gas_used{};
   vm::NewCellStorageStat st_stat;
   vm::MerkleUpdateLeftStat merkle_update_left_stat;
+  vm::CompactMerkleUpdateRightStat merkle_update_right_stat;
+  bool compact_merkle_update = false;
   unsigned accounts{}, transactions{}, extra_out_msgs{};
   td::uint64 pending_msg_descrs = 0;
   td::uint64 collated_data_size_estimate = 0;
   unsigned public_library_diff{};
   BlockLimitStatus(const BlockLimits& limits_, ton::LogicalTime lt = 0)
-      : limits(limits_), cur_lt(std::max(limits_.start_lt, lt)) {
+      : limits(limits_), cur_lt(std::max(limits_.start_lt, lt)), merkle_update_right_stat(limits.usage_tree) {
   }
   void reset() {
     cur_lt = limits.start_lt;
@@ -316,6 +318,9 @@ struct BlockLimitStatus {
     return true;
   }
   bool add_proof(Ref<vm::Cell> cell) {
+    if (compact_merkle_update) {
+      return merkle_update_right_stat.add_root(std::move(cell)).is_ok();
+    }
     st_stat.add_proof(std::move(cell), limits.usage_tree, &merkle_update_left_stat);
     return true;
   }
@@ -821,5 +826,21 @@ struct MsgMetadata {
   bool operator==(const MsgMetadata& other) const;
   bool operator!=(const MsgMetadata& other) const;
 };
+
+struct BlockDataWithHashes {
+  td::BufferSlice data;
+  td::optional<td::BufferSlice> boc_hashes;  // Only for for mode-23 blocks (no internal hashes in data)
+
+  BlockDataWithHashes clone() const {
+    return BlockDataWithHashes{.data = data.clone(), .boc_hashes = boc_hashes.clone()};
+  }
+};
+
+// Block is serialized with mode 23 (new blocks) or 31 (old blocks)
+td::Result<td::BufferSlice> serialize_block(td::Ref<vm::Cell> root);
+td::Result<BlockDataWithHashes> serialize_block_with_hashes(td::Ref<vm::Cell> root);
+td::Result<td::BufferSlice> serialize_block_boc_hashes(td::Ref<vm::Cell> root);
+td::Result<bool> is_new_block_serialization_mode(td::Ref<vm::Cell> root);
+td::Result<bool> is_new_block_serialization_mode(td::Slice data);
 
 }  // namespace block

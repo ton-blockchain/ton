@@ -20,23 +20,14 @@
 
 namespace ton::validator {
 
-struct ReceivedBlock {
-  BlockIdExt id;
-  td::BufferSlice data;
-
-  ReceivedBlock clone() const {
-    return ReceivedBlock{id, data.clone()};
-  }
-};
-
 struct BlockBroadcast {
   BlockIdExt block_id;
   td::Ref<block::BlockSignatureSet> sig_set;
-  td::BufferSlice data;
+  td::Ref<BlockData> block;
   td::BufferSlice proof;
 
   BlockBroadcast clone() const {
-    return {block_id, sig_set, data.clone(), proof.clone()};
+    return {block_id, sig_set, block, proof.clone()};
   }
 };
 

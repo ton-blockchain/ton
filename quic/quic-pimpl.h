@@ -7,8 +7,6 @@
 #include <openssl/ssl.h>
 #include <optional>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "crypto/Ed25519.h"
@@ -17,6 +15,8 @@
 #include "ngtcp2/ngtcp2_crypto.h"
 #include "ngtcp2/ngtcp2_crypto_ossl.h"
 #include "td/utils/Badge.h"
+#include "td/utils/HashMap.h"
+#include "td/utils/HashSet.h"
 #include "td/utils/Time.h"
 #include "td/utils/port/UdpSocketFd.h"
 
@@ -344,7 +344,7 @@ struct QuicConnectionPImpl {
   bool last_ingress_discarded_ = false;
   metrics::Labeled<metrics::Counter, metrics::Direction> stream_bytes_;
   metrics::Labeled<metrics::Counter, metrics::Direction> datagrams_;
-  std::unordered_map<QuicStreamID, OutboundStreamState> streams_;
+  td::HashMap<QuicStreamID, OutboundStreamState> streams_;
   std::deque<QuicStreamID> ready_streams_;
   bool stop_packet_aggregation_ = false;
   static constexpr size_t MAX_PENDING_DATAGRAMS = 4096;
@@ -355,7 +355,7 @@ struct QuicConnectionPImpl {
   ConnectionMemory egress_;       // Σ (pin_.size() + overhead): unacked bytes plus our open streams
   IngressShaper ingress_shaper_;  // shapes connection-level MAX_DATA for untrusted inbound conns
   // Peer streams opened while shaped, until FIN delivery, our stop or the peer's reset.
-  std::unordered_set<QuicStreamID> unfinished_peer_streams_;
+  td::HashSet<QuicStreamID> unfinished_peer_streams_;
 
   ngtcp2_conn* conn() const {
     CHECK(conn_);

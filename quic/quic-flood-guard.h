@@ -5,11 +5,11 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "adnl/utils.hpp"  // adnl::RateLimiter
+#include "td/utils/HashMap.h"
 #include "td/utils/Heap.h"
 #include "td/utils/Status.h"
 #include "td/utils/StringBuilder.h"
@@ -353,10 +353,10 @@ class FloodGuard {
   // admission
   QuicConnectionRateLimiters conn_rate_;
   adnl::RateLimiter global_conn_rate_;
-  std::unordered_map<std::string, size_t> live_by_ip_;
-  std::unordered_map<std::string, size_t> half_open_by_ip_;
+  td::HashMap<std::string, size_t> live_by_ip_;
+  td::HashMap<std::string, size_t> half_open_by_ip_;
   std::list<QuicConnectionId> half_open_fifo_;  // oldest at front; the global cap evicts from here
-  std::unordered_map<std::string, Discouraged> discouraged_;
+  td::HashMap<std::string, Discouraged> discouraged_;
   // Expired entries are swept on this cadence, like the per-IP rate limiters (never while empty).
   static constexpr double DISCOURAGED_SWEEP_PERIOD = 10.0;
   td::Timestamp discouraged_sweep_at_;

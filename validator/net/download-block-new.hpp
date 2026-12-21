@@ -33,7 +33,8 @@ namespace fullnode {
 class DownloadBlockNew : public td::actor::Actor {
  public:
   DownloadBlockNew(BlockIdExt block_id, QuerySender query_sender, td::uint32 priority, td::Timestamp timeout,
-                   td::actor::ActorId<ValidatorManagerInterface> validator_manager, td::Promise<ReceivedBlock> promise);
+                   td::actor::ActorId<ValidatorManagerInterface> validator_manager,
+                   td::Promise<block::BlockDataWithHashes> promise);
 
   void abort_query(td::Status reason);
   void alarm() override;
@@ -43,7 +44,7 @@ class DownloadBlockNew : public td::actor::Actor {
   void got_block_handle(BlockHandle handle);
   void got_download_token(std::unique_ptr<ActionToken> token);
   void got_data(td::BufferSlice data);
-  void got_data_from_db(td::BufferSlice data);
+  void got_data_from_db(block::BlockDataWithHashes data);
   void checked_block_proof();
 
  private:
@@ -53,11 +54,10 @@ class DownloadBlockNew : public td::actor::Actor {
   td::uint32 priority_;
   td::Timestamp timeout_;
   td::actor::ActorId<ValidatorManagerInterface> validator_manager_;
-  td::Promise<ReceivedBlock> promise_;
+  td::Promise<block::BlockDataWithHashes> promise_;
 
   BlockHandle handle_;
-  ReceivedBlock block_;
-  bool skip_proof_ = false;
+  block::BlockDataWithHashes block_;
 
   bool allow_partial_proof_ = false;
 

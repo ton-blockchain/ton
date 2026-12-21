@@ -131,6 +131,7 @@ class Collator final : public td::actor::Actor {
   ton::UnixTime now_;
   ton::UnixTime prev_now_;
   ton::UnixTime now_upper_limit_{~0U};
+  ton::UnixTime now_lower_limit_{0};
   td::uint64 now_ms_;
   unsigned out_msg_queue_ops_{};
   Ref<MasterchainStateQ> mc_state_;
@@ -172,6 +173,8 @@ class Collator final : public td::actor::Actor {
   bool short_dequeue_records_{false};
   bool allow_same_timestamp_{false};
   bool store_dispatch_queue_balance_{false};
+  bool compact_merkle_update_{false};
+  bool serialize_mode_23_{false};
   td::uint64 overload_history_{0}, underload_history_{0};
   td::uint64 block_size_estimate_{};
   Ref<block::WorkchainInfo> wc_info_;
@@ -237,6 +240,7 @@ class Collator final : public td::actor::Actor {
   std::map<td::Bits256, Ref<vm::Cell>> block_state_proofs_;
   std::vector<std::pair<BlockIdExt, vm::MerkleProofBuilder>> neighbor_proof_builders_;
   std::vector<Ref<vm::Cell>> collated_roots_;
+  td::optional<td::BufferSlice> block_boc_hashes_;
 
   struct AccountStorageDict {
     bool inited = false;
@@ -444,7 +448,7 @@ class Collator final : public td::actor::Actor {
 
   AccountStorageDict* current_tx_storage_dict_ = nullptr;
 
-  void on_cell_loaded(const vm::LoadedCell& cell);
+  void on_cell_loaded(const vm::LoadedCell& cell, bool& repeat_callback);
   void set_current_tx_storage_dict(const block::Account& account);
 };
 

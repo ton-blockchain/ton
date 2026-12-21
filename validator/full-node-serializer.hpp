@@ -18,6 +18,8 @@
 #include "auto/tl/ton_api.h"
 #include "ton/ton-types.h"
 
+#include "block.h"
+
 namespace ton::validator::fullnode {
 
 td::Result<tl_object_ptr<ton_api::tonNode_DataFull>> serialize_block_full_obj(const BlockIdExt& id, td::Slice proof,
@@ -25,12 +27,13 @@ td::Result<tl_object_ptr<ton_api::tonNode_DataFull>> serialize_block_full_obj(co
 td::Result<td::BufferSlice> serialize_block_full(const BlockIdExt& id, td::Slice proof, td::Slice data,
                                                  bool is_proof_link);
 td::Status deserialize_block_full(ton_api::tonNode_DataFull& obj, BlockIdExt& id, td::BufferSlice& proof,
-                                  td::BufferSlice& data, bool& is_proof_link, int max_decompressed_data_size);
+                                  block::BlockDataWithHashes& data, bool& is_proof_link,
+                                  int max_decompressed_data_size);
 
 td::Result<td::BufferSlice> serialize_block_candidate_broadcast(BlockIdExt block_id, CatchainSeqno cc_seqno,
                                                                 td::uint32 validator_set_hash, td::Slice data);
 td::Status deserialize_block_candidate_broadcast(ton_api::tonNode_Broadcast& obj, BlockIdExt& block_id,
                                                  CatchainSeqno& cc_seqno, td::uint32& validator_set_hash,
-                                                 td::BufferSlice& data, int max_decompressed_data_size);
+                                                 block::BlockDataWithHashes& data, int max_decompressed_data_size);
 
 }  // namespace ton::validator::fullnode
