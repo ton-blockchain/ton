@@ -79,15 +79,30 @@ BitString& BitString::reserve_bits(unsigned req_bits) {
   return *this;
 }
 
+BitPtr BitString::extend(unsigned bits) {
+  reserve_bits(bits);
+  auto pos = offs + len;
+  len += bits;
+  return {ptr + (pos >> 3), static_cast<int>(pos & 7)};
+}
+
 BitSliceWrite BitString::reserve_bitslice(unsigned req_bits) {
-  reserve_bits(req_bits);
-  unsigned pos = offs + len;
-  len += req_bits;
-  return BitSliceWrite(Ref<BitString>(this), ptr, pos, req_bits);
+  auto dst = extend(req_bits);
+  return BitSliceWrite(Ref<BitString>(this), dst.ptr, dst.offs, req_bits);
+}
+
+BitString& BitString::append_uint(unsigned long long value, unsigned bits) {
+  CHECK(bits <= 64);
+  if (bits) {
+    extend(bits).store_uint(value, bits);
+  }
+  return *this;
 }
 
 BitString& BitString::append(const BitSlice& bs) {
-  reserve_bitslice(bs.size()) = bs;
+  if (bs.size()) {
+    extend(bs.size()).copy_from(bs.bits(), bs.size());
+  }
   return *this;
 }
 

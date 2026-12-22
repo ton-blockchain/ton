@@ -17,6 +17,7 @@
     Copyright 2017-2020 Telegram Systems LLP
 */
 #include <algorithm>
+#include <numeric>
 
 #include "common/bitstring.h"
 #include "common/refint.h"
@@ -71,10 +72,6 @@ td::Result<std::vector<td::Ref<vm::Cell>>> boc_decompress_baseline_lz4(td::Slice
 namespace {
 
 constexpr unsigned kImprovedStructureMaxNodeCount = (1u << 20);
-
-inline void append_uint(td::BitString& bs, unsigned long long val, unsigned bits) {
-  bs.reserve_bitslice(bits).bits().store_uint(val, bits);
-}
 
 inline td::Result<unsigned> read_uint(td::BitSlice& bs, unsigned bits) {
   // Check if there enough bits available
@@ -157,16 +154,14 @@ class ImprovedStructureCompressor {
 
   td::HashMap<vm::Cell::Hash, unsigned> cell_hashes_;
   std::vector<std::array<unsigned, 4>> boc_graph_;
-  std::vector<unsigned> refs_cnt_;
+  std::vector<td::uint8> refs_cnt_;
   std::vector<td::BitSlice> cell_data_;
-  std::vector<unsigned> cell_type_;
-  std::vector<unsigned> pb_level_mask_;
+  std::vector<td::uint8> cell_type_;
+  std::vector<td::uint8> pb_level_mask_;
   std::vector<unsigned> root_indexes_;
   unsigned total_size_estimate_ = 0;
   unsigned node_count_ = 0;
-  std::vector<std::vector<unsigned>> reverse_graph_;
   unsigned edge_count_ = 0;
-  std::vector<unsigned> is_data_small_;
   std::vector<unsigned> topo_order_;
   std::vector<unsigned> rank_;
   td::BitString result_;
@@ -179,8 +174,9 @@ class ImprovedStructureCompressor {
     }
 
     auto cell_hash = cell->get_hash();
-    auto it = cell_hashes_.find(cell_hash);
-    if (it != cell_hashes_.end()) {
+    unsigned current_cell_id = td::narrow_cast<unsigned>(boc_graph_.size());
+    auto [it, inserted] = cell_hashes_.try_emplace(cell_hash, current_cell_id);
+    if (!inserted) {
       // The graph node is stored only once, but balance aggregation is per edge.
       // A repeated right node must still contribute its diff against the left
       // node paired with this particular occurrence.
@@ -199,9 +195,6 @@ class ImprovedStructureCompressor {
       return td::Status::Error("BOC compression failed: too many cells");
     }
 
-    unsigned current_cell_id = td::narrow_cast<unsigned>(boc_graph_.size());
-    cell_hashes_.emplace(cell_hash, current_cell_id);
-
     bool is_special = false;
     vm::CellSlice cell_slice = vm::load_cell_slice_special(cell, is_special);
     if (!cell_slice.is_valid()) {
@@ -211,8 +204,8 @@ class ImprovedStructureCompressor {
 
     // Initialize new cell in graph
     boc_graph_.emplace_back();
-    refs_cnt_.emplace_back(cell_slice.size_refs());
-    cell_type_.emplace_back(static_cast<unsigned>(cell_slice.special_type()));
+    refs_cnt_.emplace_back(static_cast<td::uint8>(cell_slice.size_refs()));
+    cell_type_.emplace_back(static_cast<td::uint8>(cell_slice.special_type()));
     pb_level_mask_.push_back(0);
 
     DCHECK(cell_slice.size_refs() <= 4);
@@ -288,67 +281,56 @@ class ImprovedStructureCompressor {
   void prepare_graph() {
     // Check graph properties
     node_count_ = td::narrow_cast<unsigned>(boc_graph_.size());
-    reverse_graph_.resize(node_count_);
-    edge_count_ = 0;
-
-    // Build reverse graph
-    for (unsigned i = 0; i < node_count_; ++i) {
-      for (unsigned child_index = 0; child_index < refs_cnt_[i]; ++child_index) {
-        unsigned child = boc_graph_[i][child_index];
-        ++edge_count_;
-        reverse_graph_[child].push_back(i);
-      }
-    }
-
-    // Process cell data sizes
-    is_data_small_.resize(node_count_, 0);
-    for (unsigned i = 0; i < node_count_; ++i) {
-      if (cell_type_[i] != 1) {
-        is_data_small_[i] = cell_data_[i].size() < 128;
-      }
-    }
-
     rank_.resize(node_count_);
   }
 
   td::Status topological_sort() {
     std::vector<unsigned> queue;
     queue.reserve(node_count_);
-    std::vector<unsigned> in_degree(node_count_);
+    auto remaining = refs_cnt_;
+    // Store the reverse graph in a flat array
+    std::vector<unsigned> offsets(node_count_ + 1);
+    for (unsigned parent = 0; parent < node_count_; ++parent) {
+      for (unsigned j = 0; j < refs_cnt_[parent]; ++j) {
+        ++offsets[boc_graph_[parent][j]];
+      }
+    }
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+    edge_count_ = offsets.back();
+    std::vector<unsigned> parents(edge_count_);
+    for (unsigned parent = node_count_; parent--;) {
+      for (unsigned j = 0; j < refs_cnt_[parent]; ++j) {
+        parents[--offsets[boc_graph_[parent][j]]] = parent;
+      }
+    }
 
-    // Calculate in-degrees and initialize queue
+    // Stable counting sort by (ordinary first, bit length, node index).
+    constexpr auto lengths = CellTraits::max_bits + 1;
+    auto bucket = [&](unsigned node) { return (cell_type_[node] == 0 ? 0u : lengths) + cell_data_[node].size(); };
+    std::array<unsigned, 2 * lengths> end{};
     for (unsigned i = 0; i < node_count_; ++i) {
-      in_degree[i] = refs_cnt_[i];
-      if (in_degree[i] == 0) {
-        queue.push_back(i);
+      if (!remaining[i]) {
+        ++end[bucket(i)];
+      }
+    }
+    std::partial_sum(end.rbegin(), end.rend(), end.rbegin());
+    queue.resize(end.front());
+    for (unsigned i = 0; i < node_count_; ++i) {
+      if (!remaining[i]) {
+        queue[--end[bucket(i)]] = i;
       }
     }
 
-    if (queue.empty()) {
-      return td::Status::Error("Cycle detected in cell references");
-    }
-
-    std::sort(queue.begin(), queue.end(), [&](unsigned lhs, unsigned rhs) {
-      bool lhs_is_ordinary = cell_type_[lhs] == 0;
-      bool rhs_is_ordinary = cell_type_[rhs] == 0;
-      if (lhs_is_ordinary != rhs_is_ordinary) {
-        return lhs_is_ordinary;
-      }
-      if (cell_data_[lhs].size() != cell_data_[rhs].size()) {
-        return cell_data_[lhs].size() < cell_data_[rhs].size();
-      }
-      return lhs < rhs;
-    });
-    std::reverse(queue.begin(), queue.end());
-
+    topo_order_.reserve(node_count_);
     // Process queue
     while (!queue.empty()) {
       unsigned node = queue.back();
       queue.pop_back();
       topo_order_.push_back(node);
 
-      for (unsigned parent : reverse_graph_[node]) {
-        if (--in_degree[parent] == 0) {
+      for (unsigned i = offsets[node]; i < offsets[node + 1]; ++i) {
+        auto parent = parents[i];
+        if (--remaining[parent] == 0) {
           queue.push_back(parent);
         }
       }
@@ -362,48 +344,56 @@ class ImprovedStructureCompressor {
     return td::Status::OK();
   }
 
+  bool is_data_small(unsigned node) const {
+    return cell_data_[node].size() < 128;
+  }
+
+  bool has_length(unsigned node) const {
+    return cell_type_[node] != 1 && pb_level_mask_[node] != 9;
+  }
+
   void write_header_and_metadata() {
+    // Each vertex has one descriptor and may also have a length byte.
+    unsigned metadata_bytes = node_count_;
     // Calculate index of vertices in topsort
     for (unsigned i = 0; i < node_count_; ++i) {
       rank_[topo_order_[i]] = i;
+      metadata_bytes += has_length(i);
     }
 
     // Build compressed representation
-    total_size_estimate_ += node_count_ * 10u * 8u;
+    const unsigned root_count = td::narrow_cast<unsigned>(root_indexes_.size());
+    total_size_estimate_ += 32 * (root_count + 2) + node_count_ * 24 + edge_count_ * 22 + 14;
     result_.reserve_bits(total_size_estimate_);
 
     // Store roots information
-    const unsigned root_count = td::narrow_cast<unsigned>(root_indexes_.size());
-    append_uint(result_, root_count, 32);
+    result_.append_uint(root_count, 32);
     for (unsigned root_ind : root_indexes_) {
-      append_uint(result_, rank_[root_ind], 32);
+      result_.append_uint(rank_[root_ind], 32);
     }
 
     // Store node count
-    append_uint(result_, node_count_, 32);
+    result_.append_uint(node_count_, 32);
 
     // Store cell types and sizes
+    auto fields = result_.reserve_bitslice(metadata_bytes * 8);
+    auto metadata = fields.bits().get_byte_ptr();
     for (unsigned i = 0; i < node_count_; ++i) {
       unsigned node = topo_order_[i];
       unsigned current_cell_type = bool(cell_type_[node]) + pb_level_mask_[node];
-      append_uint(result_, current_cell_type, 4);
       unsigned current_refs_cnt = refs_cnt_[node];
       if (cell_type_[node] == 1 && cell_data_[node].size() == 0) {
         DCHECK(current_refs_cnt == 0);
         current_refs_cnt = 1;
       }
-      append_uint(result_, current_refs_cnt, 4);
+      *metadata++ = static_cast<td::uint8>((current_cell_type << 4) | current_refs_cnt);
 
-      if (cell_type_[node] != 1 && current_cell_type != 9) {
-        if (is_data_small_[node]) {
-          append_uint(result_, 1, 1);
-          append_uint(result_, cell_data_[node].size(), 7);
-        } else {
-          append_uint(result_, 0, 1);
-          append_uint(result_, 1 + cell_data_[node].size() / 8, 7);
-        }
+      if (has_length(node)) {
+        auto size = cell_data_[node].size();
+        *metadata++ = static_cast<td::uint8>(is_data_small(node) ? 128 + size : (1 + size / 8) & 127);
       }
     }
+    DCHECK(metadata == fields.bits().get_byte_ptr() + metadata_bytes);
   }
 
   void write_direct_edges() {
@@ -425,10 +415,12 @@ class ImprovedStructureCompressor {
       if (pb_level_mask_[node] == 9) {
         continue;
       }
-      if (cell_type_[node] != 1 && !is_data_small_[node]) {
+      if (cell_type_[node] != 1 && !is_data_small(node)) {
         continue;
       }
-      result_.append(cell_data_[node].subslice(0, cell_data_[node].size() % 8));
+      if (auto size = cell_data_[node].size() % 8) {
+        result_.append(cell_data_[node].subslice(0, size));
+      }
     }
   }
 
@@ -450,23 +442,19 @@ class ImprovedStructureCompressor {
         unsigned required_bits = 32u - td::count_leading_zeroes32(remaining_nodes);
 
         if (required_bits < 8 - (result_.size() + 1) % 8 + 1) {
-          append_uint(result_, delta, required_bits);
+          result_.append_uint(delta, required_bits);
         } else if (delta < (1u << (8 - (result_.size() + 1) % 8))) {
           unsigned available_bits = 8 - (result_.size() + 1) % 8;
-          append_uint(result_, 1, 1);
-          append_uint(result_, delta, available_bits);
+          result_.append_uint((1u << available_bits) | delta, available_bits + 1);
         } else {
-          append_uint(result_, 0, 1);
-          append_uint(result_, delta, required_bits);
+          result_.append_uint(delta, required_bits + 1);
         }
       }
     }
   }
 
   void pad_to_byte_boundary() {
-    while (result_.size() % 8) {
-      append_uint(result_, 0, 1);
-    }
+    result_.append_uint(0, (8 - result_.size() % 8) % 8);
   }
 
   void write_data_suffixes() {
@@ -475,17 +463,14 @@ class ImprovedStructureCompressor {
       if (pb_level_mask_[node] == 9) {
         continue;
       }
-      if (cell_type_[node] == 1 || is_data_small_[node]) {
+      if (cell_type_[node] == 1 || is_data_small(node)) {
         unsigned prefix_size = cell_data_[node].size() % 8;
         result_.append(cell_data_[node].subslice(prefix_size, cell_data_[node].size() - prefix_size));
       } else {
         unsigned data_size = cell_data_[node].size() + 1;
         unsigned padding = (8 - data_size % 8) % 8;
 
-        if (padding) {
-          append_uint(result_, 0, padding);
-        }
-        append_uint(result_, 1, 1);
+        result_.append_uint(1, padding + 1);
         result_.append(cell_data_[node]);
       }
     }
@@ -493,7 +478,7 @@ class ImprovedStructureCompressor {
 
   td::Result<td::BufferSlice> compress_serialized() {
     // Create final compressed buffer
-    td::BufferSlice serialized((const char*)result_.bits().get_byte_ptr(), result_.size() / 8);
+    td::Slice serialized(result_.bits().get_byte_ptr(), result_.size() / 8);
 
     td::BufferSlice compressed = td::lz4_compress(serialized);
 
@@ -675,16 +660,15 @@ class ImprovedStructureDecompressor {
         return td::Status::Error("BOC decompression failed: not enough bits for cell metadata");
       }
 
-      unsigned cell_type = td::narrow_cast<unsigned>(bit_reader_.bits().get_uint(4));
+      auto descriptor = bit_reader_.cur_byte();
+      bit_reader_.advance(8);
+      unsigned cell_type = descriptor >> 4;
       is_special_[i] = (cell_type == 9 ? 0 : static_cast<td::uint8>(bool(cell_type)));
       is_depth_balance_[i] = (cell_type == 9);
       if (is_special_[i]) {
         pb_level_mask_[i] = static_cast<td::uint8>(cell_type - 1);
       }
-      bit_reader_.advance(4);
-
-      cell_refs_cnt_[i] = static_cast<td::uint8>(bit_reader_.bits().get_uint(4));
-      bit_reader_.advance(4);
+      cell_refs_cnt_[i] = descriptor & 15;
       if (cell_refs_cnt_[i] > 4) {
         return td::Status::Error("BOC decompression failed: invalid cell refs count");
       }
@@ -705,11 +689,10 @@ class ImprovedStructureDecompressor {
           return td::Status::Error("BOC decompression failed: not enough bits for data length");
         }
 
-        is_data_small_[i] = static_cast<td::uint8>(bit_reader_.bits().get_uint(1));
-        bit_reader_.advance(1);
-        cell_data_length_[i] = static_cast<td::uint16>(bit_reader_.bits().get_uint(7));
-        bit_reader_.advance(7);
-
+        auto length = bit_reader_.cur_byte();
+        bit_reader_.advance(8);
+        is_data_small_[i] = length >> 7;
+        cell_data_length_[i] = length & 127;
         if (!is_data_small_[i]) {
           cell_data_length_[i] = static_cast<td::uint16>(cell_data_length_[i] * 8);
           if (!cell_data_length_[i]) {
