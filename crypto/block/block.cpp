@@ -749,8 +749,7 @@ td::uint64 BlockLimitStatus::estimate_block_size(const vm::NewCellStorageStat::S
   }
   return 2000 + (sum.bits >> 3) + sum.cells * 12 + sum.internal_refs * 3 + sum.external_refs * 40 + transactions * 200 +
          (extra ? 200 : 0) + extra_out_msgs * 300 + public_library_diff * 700 + pending_msg_descrs * 160 +
-         (compact_merkle_update ? merkle_update_right_stat.estimate_size()
-                                : merkle_update_left_stat.estimate_proof_size());
+         estimate_extra_merkle_update_size();
 }
 
 int BlockLimitStatus::classify() const {

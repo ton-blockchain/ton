@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "td/utils/CancellationToken.h"
+#include "td/utils/Span.h"
 #include "td/utils/Status.h"
 #include "vm/cells/Cell.h"
 #include "vm/cells/CellBuilder.h"
@@ -32,6 +33,8 @@ class CompactMerkleUpdate {
 
   // from + update == to
   static td::Result<Ref<DataCell>> generate(Ref<Cell> from, Ref<Cell> to, CellUsageTree *usage_tree);
+  // All usage trees track paths from the same old root
+  static td::Result<Ref<DataCell>> generate(Ref<Cell> from, Ref<Cell> to, td::Span<CellUsageTree *> usage_trees);
 };
 
 class AnyMerkleUpdate {

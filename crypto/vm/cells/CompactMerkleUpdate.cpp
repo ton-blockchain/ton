@@ -165,10 +165,11 @@ class CompactMerkleUpdateApply {
 
 class CompactMerkleUpdateLeftBuilder {
  public:
-  td::Result<Ref<Cell>> generate_old_compact(Ref<Cell> cell, CellUsageTree *usage_tree) {
+  td::Result<Ref<Cell>> generate_old_compact(Ref<Cell> cell, td::Span<CellUsageTree *> usage_trees) {
     try {
-      usage_tree_ = usage_tree;
-      dfs1(cell, usage_tree_->root_id());
+      for (auto *tree : usage_trees) {
+        dfs1(cell, *tree, tree->root_id());
+      }
       dfs2(cell);
       TRY_BOOL_MSG(old_bits_ <= MAX_OLD_COMPACT_SIZE, "too big old compact");
 
@@ -192,19 +193,18 @@ class CompactMerkleUpdateLeftBuilder {
   }
 
  private:
-  CellUsageTree *usage_tree_ = nullptr;
   std::vector<std::pair<td::ConstBitPtr, Ref<CellBuilder>>> values_;
   td::HashSet<CellHash> marked_, visited_;
   size_t old_bits_ = 0;
 
-  void dfs1(Ref<Cell> cell, CellUsageTree::NodeId node_id) {
-    if (!usage_tree_->has_mark(node_id)) {
+  void dfs1(Ref<Cell> cell, const CellUsageTree &tree, CellUsageTree::NodeId node_id) {
+    if (!tree.has_mark(node_id)) {
       return;
     }
     marked_.insert(cell->get_hash());
     CellSlice cs{NoVm{}, cell};
     for (unsigned i = 0; i < cs.size_refs(); i++) {
-      dfs1(cs.prefetch_ref(i), usage_tree_->get_child(node_id, i));
+      dfs1(cs.prefetch_ref(i), tree, tree.get_child(node_id, i));
     }
   }
 
@@ -235,9 +235,9 @@ class CompactMerkleUpdateLeftBuilder {
 
 class CompactMerkleUpdateRightBuilder {
  public:
-  td::Result<Ref<Cell>> generate(Ref<Cell> root, CellUsageTree *usage_tree) {
+  td::Result<Ref<Cell>> generate(Ref<Cell> root, td::Span<CellUsageTree *> usage_trees) {
     try {
-      usage_tree_ = usage_tree;
+      usage_trees_ = usage_trees;
       return CellBuilder::create_merkle_proof(dfs(root, 0));
     } catch (VmError &e) {
       return e.as_status();
@@ -250,7 +250,7 @@ class CompactMerkleUpdateRightBuilder {
 
  private:
   td::HashMap<CellHash, std::pair<Ref<Cell>, unsigned>> cells_;
-  CellUsageTree *usage_tree_{nullptr};
+  td::Span<CellUsageTree *> usage_trees_;
 
   Ref<Cell> dfs(Ref<Cell> cell, unsigned merkle_depth) {
     if (auto it = cells_.find(cell->get_hash()); it != cells_.end()) {
@@ -271,9 +271,8 @@ class CompactMerkleUpdateRightBuilder {
     } else {
       node = cell->get_tree_node();
     }
-    bool is_prunned = !node.empty() && node.mark_path(usage_tree_);
-
-    if (is_prunned) {
+    if (auto *tree = node.find_from_trees(usage_trees_)) {
+      tree->mark_path(node.node_id());
       auto res = CellBuilder::create_pruned_branch(cell, merkle_depth + 1);
       cells_.emplace(cell->get_hash(), std::make_pair(res, merkle_depth));
       return res;
@@ -352,10 +351,17 @@ td::Result<Ref<Cell>> CompactMerkleUpdate::apply(Ref<Cell> from, Ref<Cell> updat
 }
 
 td::Result<Ref<DataCell>> CompactMerkleUpdate::generate(Ref<Cell> from, Ref<Cell> to, CellUsageTree *usage_tree) {
+  return generate(std::move(from), std::move(to), td::span_one(usage_tree));
+}
+
+td::Result<Ref<DataCell>> CompactMerkleUpdate::generate(Ref<Cell> from, Ref<Cell> to,
+                                                        td::Span<CellUsageTree *> usage_trees) {
   TRY_BOOL_MSG(from.not_null() && to.not_null(), "root is null");
   TRY_BOOL_MSG(from->get_level() == 0 && to->get_level() == 0, "root has non-zero level");
-  TRY_RESULT(update_to, CompactMerkleUpdateRightBuilder{}.generate(to, usage_tree));
-  TRY_RESULT(old_compact, CompactMerkleUpdateLeftBuilder{}.generate_old_compact(from, usage_tree));
+  TRY_BOOL_MSG(!usage_trees.empty() && std::find(usage_trees.begin(), usage_trees.end(), nullptr) == usage_trees.end(),
+               "invalid usage trees");
+  TRY_RESULT(update_to, CompactMerkleUpdateRightBuilder{}.generate(to, usage_trees));
+  TRY_RESULT(old_compact, CompactMerkleUpdateLeftBuilder{}.generate_old_compact(from, usage_trees));
   return CellBuilder{}
       .store_long(4, 8)
       .store_bits(from->get_hash().bits(), 256)

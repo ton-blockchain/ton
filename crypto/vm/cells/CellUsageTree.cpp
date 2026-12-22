@@ -143,7 +143,6 @@ void CellUsageTree::on_load(NodeId node_id, const Cell::LoadedCell& loaded_cell)
     return;
   }
   if (load_journal_) {
-    // A previous storage-stat read may have left this node loaded with its callback still enabled.
     load_journal_->push_back({node_id, nodes_[node_id].is_loaded, nodes_[node_id].call_load_callback});
   }
   nodes_[node_id].is_loaded = true;

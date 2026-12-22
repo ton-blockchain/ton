@@ -23,6 +23,7 @@
 #include "td/actor/coro_utils.h"
 #include "td/utils/algorithm.h"
 #include "ton/ton-shard.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/UsageCell.h"
 
 #include "collator-impl.h"
@@ -159,7 +160,7 @@ struct Collator::VirtualShards {
     void sync_limits(block::BlockLimitStatus& common);
     td::Status finalize_accounts();
     td::Status generate_new_proof();
-    td::Status generate_old_proof();
+    td::Status prepare_proofs(bool legacy_update);
   };
 
   std::vector<std::unique_ptr<Worker>> workers;
@@ -177,7 +178,7 @@ struct Collator::VirtualShards {
                 LogicalTime after_lt);
   td::actor::Task<bool> run_epoch(Collator& parent, unsigned limit_class, td::Timestamp timeout);
   td::actor::Task<bool> finish_epoch(Collator& parent, unsigned limit_class);
-  enum class Phase { RunEpoch, Rollback, Finish, NewProofs, OldProofs };
+  enum class Phase { RunEpoch, Rollback, Finish, NewProofs, OldProofs, AccountProofs };
   static td::actor::Task<> run(std::shared_ptr<VirtualShards> state, unsigned i, Phase phase);
   static td::actor::Task<> run_all(Collator& parent, Phase phase);
   void split_proof_roots(Ref<vm::Cell> root, int depth, StdSmcAddress prefix);
@@ -198,6 +199,7 @@ td::Status Collator::VirtualShards::Worker::init(Collator& parent, unsigned inde
   block_limits_ = *parent.block_limits_;
   block_limits_.usage_tree = state_usage_tree_.get();
   block_limit_status_ = std::make_unique<block::BlockLimitStatus>(block_limits_);
+  block_limit_status_->compact_merkle_update = parent.compact_merkle_update_;
   if (full_collated_data_) {
     state_usage_tree_->set_cell_load_callback(
         [this](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
@@ -399,7 +401,7 @@ vm::NewCellStorageStat::Stat Collator::VirtualShards::Worker::get_block_stat() c
     return final_stat;
   }
   auto stat = block_limit_status_->st_stat.get_total_stat();
-  stat.bits += block_limit_status_->merkle_update_left_stat.estimate_proof_size() * 8;
+  stat.bits += block_limit_status_->estimate_extra_merkle_update_size() * 8;
   return stat;
 }
 
@@ -428,8 +430,10 @@ td::Status Collator::VirtualShards::Worker::generate_new_proof() {
   return td::Status::OK();
 }
 
-td::Status Collator::VirtualShards::Worker::generate_old_proof() {
-  TRY_RESULT_ASSIGN(old_proof, vm::MerkleProof::generate_raw(prev_state_root_pure_, state_usage_tree_.get(), true));
+td::Status Collator::VirtualShards::Worker::prepare_proofs(bool legacy_update) {
+  if (legacy_update) {
+    TRY_RESULT_ASSIGN(old_proof, vm::MerkleProof::generate_raw(prev_state_root_pure_, state_usage_tree_.get(), true));
+  }
   if (full_collated_data_ &&
       !old_account_dict->scan_diff(
           *account_dict, [](td::ConstBitPtr, int, Ref<vm::CellSlice>, Ref<vm::CellSlice>) { return true; },
@@ -571,7 +575,8 @@ td::actor::Task<> Collator::VirtualShards::run(std::shared_ptr<VirtualShards> st
       case Phase::NewProofs:
         co_return worker.generate_new_proof();
       case Phase::OldProofs:
-        co_return worker.generate_old_proof();
+      case Phase::AccountProofs:
+        co_return worker.prepare_proofs(phase == Phase::OldProofs);
     }
     UNREACHABLE();
   } catch (const vm::VmError& e) {
@@ -650,8 +655,7 @@ void Collator::VirtualShards::clear_requests() {
 
 td::Status Collator::init_virtual_shards() {
   auto count = params_.collator_opts->virtual_shards;
-  // The virtual proof merger currently produces only legacy Merkle updates.
-  if (!count || is_masterchain() || before_split_ || after_split_ || after_merge_ || compact_merkle_update_) {
+  if (!count || is_masterchain() || before_split_ || after_split_ || after_merge_) {
     return td::Status::OK();
   }
   if (count > 64 || (count & (count - 1))) {
@@ -672,7 +676,11 @@ td::Status Collator::init_virtual_shards() {
     state->workers.push_back(std::move(worker));
   }
   state->sync_limits(*block_limit_status_);
-  block_limit_status_->st_stat.set_additional_usage_trees(std::move(usage_trees));
+  if (compact_merkle_update_) {
+    block_limit_status_->merkle_update_right_stat.set_additional_usage_trees(std::move(usage_trees));
+  } else {
+    block_limit_status_->st_stat.set_additional_usage_trees(std::move(usage_trees));
+  }
   virtual_shards_ = std::move(state);
   return td::Status::OK();
 }
@@ -1079,25 +1087,37 @@ td::actor::Task<> Collator::finalize_virtual_accounts() {
 }
 
 td::actor::Task<Ref<vm::Cell>> Collator::generate_virtual_update() {
-  try {
-    virtual_shards_->split_proof_roots(account_dict->get_root_cell(), 0, StdSmcAddress::zero());
-  } catch (const vm::VmError& error) {
-    co_return td::Status::Error(PSLICE() << "cannot split virtual proof roots: " << error.get_msg());
-  }
-  co_await VirtualShards::run_all(*this, VirtualShards::Phase::NewProofs);
   std::vector<vm::CellUsageTree*> trees{state_usage_tree_.get()};
-  std::vector<Ref<vm::Cell>> subproofs;
   for (auto& worker : virtual_shards_->workers) {
     trees.push_back(worker->state_usage_tree_.get());
-    if (worker->new_proof.not_null()) {
-      subproofs.push_back(std::move(worker->new_proof));
-    }
   }
-  auto new_proof = CO_TRY(vm::MerkleUpdate::generate_to_raw(state_root, trees, subproofs));
-  co_await VirtualShards::run_all(*this, VirtualShards::Phase::OldProofs);
+  Ref<vm::Cell> new_proof;
+  if (compact_merkle_update_) {
+    if (full_collated_data_) {
+      co_await VirtualShards::run_all(*this, VirtualShards::Phase::AccountProofs);
+    }
+  } else {
+    try {
+      virtual_shards_->split_proof_roots(account_dict->get_root_cell(), 0, StdSmcAddress::zero());
+    } catch (const vm::VmError& error) {
+      co_return td::Status::Error(PSLICE() << "cannot split virtual proof roots: " << error.get_msg());
+    }
+    co_await VirtualShards::run_all(*this, VirtualShards::Phase::NewProofs);
+    std::vector<Ref<vm::Cell>> subproofs;
+    for (auto& worker : virtual_shards_->workers) {
+      if (worker->new_proof.not_null()) {
+        subproofs.push_back(std::move(worker->new_proof));
+      }
+    }
+    new_proof = CO_TRY(vm::MerkleUpdate::generate_to_raw(state_root, trees, subproofs));
+    co_await VirtualShards::run_all(*this, VirtualShards::Phase::OldProofs);
+  }
   if (full_collated_data_ &&
       !account_dict->validate_prefix(virtual_shards_->prefix_bits + virtual_shards_->partition_bits)) {
     co_return td::Status::Error("cannot prepare virtual shard boundary proofs");
+  }
+  if (compact_merkle_update_) {
+    co_return CO_TRY(vm::CompactMerkleUpdate::generate(prev_state_root_, state_root, trees));
   }
   auto common = CO_TRY(vm::MerkleProof::generate_raw(prev_state_root_pure_, state_usage_tree_.get(), true));
   std::vector<Ref<vm::Cell>> old_proofs{std::move(common)};

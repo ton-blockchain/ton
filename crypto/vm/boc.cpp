@@ -1531,9 +1531,10 @@ td::Status CompactMerkleUpdateRightStat::dfs(Ref<Cell> cell, unsigned merkle_dep
   bool seen = (visited & (1u << merkle_depth));
   visited |= (1u << merkle_depth);
   Ref<DataCell> data_cell;
-  bool tracked = cell->get_tree_node().is_from_tree(usage_tree_);
+  auto node = cell->get_tree_node();
+  bool tracked = node.is_from_tree(usage_tree_) || node.find_from_trees(additional_usage_trees_);
   Entry& entry = entries_[cell->get_hash()];
-  if (!tracked && (!cell->is_loaded() || !cell->get_tree_node().empty())) {
+  if (!tracked && (!cell->is_loaded() || !node.empty())) {
     // Not loaded cell from DB or cell from other usage tree
     seen |= (entry.unloaded_depths & (1u << merkle_depth));
     entry.unloaded_depths |= (1u << merkle_depth);

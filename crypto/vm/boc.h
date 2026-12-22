@@ -262,6 +262,9 @@ class CompactMerkleUpdateRightStat {
   explicit CompactMerkleUpdateRightStat(CellUsageTree* usage_tree) : usage_tree_(usage_tree) {
   }
 
+  void set_additional_usage_trees(std::vector<CellUsageTree*> trees) {
+    additional_usage_trees_ = std::move(trees);
+  }
   td::Status add_root(Ref<Cell> root);
   td::uint64 estimate_size() const;
 
@@ -275,6 +278,7 @@ class CompactMerkleUpdateRightStat {
   };
 
   CellUsageTree* usage_tree_;
+  std::vector<CellUsageTree*> additional_usage_trees_;
   td::HashMap<Ref<Cell>, td::uint32, RefCellHash> visited_;  // cell -> merkle depth bitmask
   td::HashMap<CellHash, Entry> entries_;
   td::uint64 total_size_ = 0;

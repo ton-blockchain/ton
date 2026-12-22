@@ -309,6 +309,10 @@ struct BlockLimitStatus {
     public_library_diff = 0;
     collated_data_size_estimate = 0;
   }
+  td::uint64 estimate_extra_merkle_update_size() const {
+    return compact_merkle_update ? merkle_update_right_stat.estimate_size()
+                                 : merkle_update_left_stat.estimate_proof_size();
+  }
   td::uint64 estimate_block_size(const vm::NewCellStorageStat::Stat* extra = nullptr) const;
   int classify() const;
   bool fits(unsigned cls) const;
