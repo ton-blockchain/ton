@@ -38,6 +38,7 @@
 #include "ton/lite-tl.hpp"
 #include "ton/ton-io.hpp"
 #include "vm/boc.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 #include "vm/dict.h"
 #include "vm/memo.h"
@@ -446,10 +447,8 @@ void LiteQuery::continue_getBlockHeader(BlockIdExt blkid, int mode, Ref<ton::val
   }
   if (mode & 1) {
     // with state_update
-    vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-    if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-          && upd_cs.size_ext() == 0x20228)) {
-      fatal_error("invalid Merkle update in block");
+    if (auto R = vm::AnyMerkleUpdate::unpack_validate_header(blk.state_update); R.is_error()) {
+      fatal_error(R.move_as_error_prefix("invalid Merkle update in block: "));
       return;
     }
   }
@@ -1203,14 +1202,10 @@ bool LiteQuery::make_state_root_proof(Ref<vm::Cell>& proof, Ref<vm::Cell> state_
         (!info.not_master || tlb::unpack_cell(info.master_ref, mcref)))) {
     return fatal_error("cannot unpack block header");
   }
-  vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-  if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-        && upd_cs.size_ext() == 0x20228)) {
-    return fatal_error("invalid Merkle update in block");
+  if (auto R = vm::AnyMerkleUpdate::unpack_validate_header(blk.state_update); R.is_error()) {
+    return fatal_error(R.move_as_error_prefix("invalid Merkle update in block: "));
   }
-  auto upd_hash = upd_cs.prefetch_ref(1)->get_hash(0);
-  auto state_hash = state_root->get_hash();
-  if (upd_hash != state_hash) {
+  if (auto R = vm::AnyMerkleUpdate::check_new_root(state_root, blk.state_update); R.is_error()) {
     return fatal_error("cannot construct Merkle proof for given masterchain state because of hash mismatch");
   }
   if (!pb.extract_proof_to(proof)) {

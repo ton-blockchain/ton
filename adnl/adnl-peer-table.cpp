@@ -16,6 +16,8 @@
 
     Copyright 2017-2020 Telegram Systems LLP
 */
+#include <algorithm>
+
 #include "absl/functional/internal/any_invocable.h"
 #include "td/db/RocksDb.h"
 #include "td/utils/Random.h"
@@ -62,6 +64,11 @@ void AdnlPeerTableImpl::receive_packet(td::IPAddress addr, AdnlCategoryMask cat_
 
   auto it = local_ids_.find(dst);
   if (it != local_ids_.end()) {
+    if (!native_adnl_ingress_ids_.contains(dst)) {
+      record_transport_dropped(metrics::Direction::in, metrics::Reason::invalid);
+      VLOG(adnl, DEBUG) << this << ": dropping IN message [?->" << dst << "]: native ADNL ingress is disabled";
+      return;
+    }
     if (!cat_mask.test(it->second.cat)) {
       record_transport_dropped(metrics::Direction::in, metrics::Reason::invalid);
       VLOG(adnl, WARNING) << this << ": dropping IN message [?->" << dst << "]: category mismatch";
@@ -218,6 +225,29 @@ void AdnlPeerTableImpl::del_static_peer(AdnlNodeIdShort id) {
   static_nodes_.erase(id);
 }
 
+std::set<td::uint32> AdnlPeerTableImpl::update_custom_quic_endpoints(AdnlNodeIdShort local_id, QuicEndpoints endpoints,
+                                                                     bool add) {
+  for (const auto &[peer_id, endpoint] : endpoints) {
+    auto path = std::make_pair(local_id, peer_id);
+    if (add) {
+      custom_quic_endpoints_.emplace(path, endpoint);
+    } else {
+      auto [begin, end] = custom_quic_endpoints_.equal_range(path);
+      auto it = std::find_if(begin, end, [&](const auto &entry) { return entry.second == endpoint; });
+      if (it == end) {
+        LOG(WARNING) << "Removing unknown custom QUIC endpoint " << local_id << " -> " << peer_id << " " << endpoint;
+        continue;
+      }
+      custom_quic_endpoints_.erase(it);
+    }
+  }
+  std::set<td::uint32> ips;
+  for (const auto &[_, endpoint] : custom_quic_endpoints_) {
+    ips.insert(endpoint.get_ipv4());
+  }
+  return ips;
+}
+
 void AdnlPeerTableImpl::send_message_in(AdnlNodeIdShort src, AdnlNodeIdShort dst, AdnlMessage message,
                                         td::uint32 flags) {
   auto it2 = local_ids_.find(src);
@@ -317,6 +347,10 @@ void AdnlPeerTableImpl::del_id(AdnlNodeIdShort id, td::Promise<td::Unit> promise
   promise.set_value(td::Unit());
 }
 
+void AdnlPeerTableImpl::enable_native_adnl_ingress(AdnlNodeIdShort id) {
+  native_adnl_ingress_ids_.insert(id);
+}
+
 void AdnlPeerTableImpl::subscribe(AdnlNodeIdShort dst, std::string prefix, std::unique_ptr<Callback> callback) {
   auto it = local_ids_.find(dst);
   LOG_CHECK(it != local_ids_.end()) << "dst=" << dst;
@@ -402,7 +436,42 @@ void AdnlPeerTableImpl::get_peer_node(AdnlNodeIdShort local_id, AdnlNodeIdShort 
   }
   auto &peer_info = peers_[peer_id];
   td::actor::send_closure(get_peer_pair(peer_id, peer_info, local_id, it2->second), &AdnlPeerPair::get_peer_node,
-                          std::move(promise));
+                          /* cached_only = */ false, std::move(promise));
+}
+
+void AdnlPeerTableImpl::get_quic_endpoint(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, bool allow_discovery,
+                                          td::Promise<td::IPAddress> promise) {
+  auto custom = custom_quic_endpoints_.find({local_id, peer_id});
+  if (allow_discovery && custom == custom_quic_endpoints_.end()) {
+    get_peer_node(local_id, peer_id, promise.wrap([](AdnlNode node) { return node.addr_list().get_quic_address(); }));
+    return;
+  }
+  if (!local_ids_.contains(local_id)) {
+    promise.set_error(td::Status::Error("unknown local id"));
+    return;
+  }
+  // Isolated and explicitly configured paths never use cached peers, config static nodes or DHT.
+  if (auto it = static_nodes_.find(peer_id); it != static_nodes_.end()) {
+    auto endpoint = it->second.addr_list().get_quic_address();
+    if (endpoint.is_ok() && AdnlAddressList::is_valid_ipv4_endpoint(endpoint.ok())) {
+      promise.set_value(endpoint.move_as_ok());
+      return;
+    }
+  }
+  if (custom != custom_quic_endpoints_.end()) {
+    promise.set_value(td::IPAddress{custom->second});
+    return;
+  }
+  promise.set_error(td::Status::Error(ErrorCode::notready, "peer has no registry or configured QUIC endpoint"));
+}
+
+void AdnlPeerTableImpl::get_cached_peer_node(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id,
+                                             td::Promise<AdnlNode> promise) {
+  if (auto *pair = get_peer_pair_if_exists(peer_id, local_id)) {
+    td::actor::send_closure(pair->actor, &AdnlPeerPair::get_peer_node, /* cached_only = */ true, std::move(promise));
+  } else {
+    promise.set_error(td::Status::Error(ErrorCode::notready));
+  }
 }
 
 void AdnlPeerTableImpl::register_channel(AdnlChannelIdShort id, AdnlNodeIdShort local_id,

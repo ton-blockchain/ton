@@ -37,15 +37,6 @@ jobs:
           branch: master
           skip_unpack: false
 
-      - name: Download and unzip Mac x86-64 artifacts
-        uses: dawidd6/action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
-        with:
-          workflow: build-ton-macos-15-x86-64-portable.yml
-          path: artifacts
-          workflow_conclusion: success
-          branch: master
-          skip_unpack: false
-
       - name: Download and unzip arm64 artifacts
         uses: dawidd6/action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
         with:
@@ -105,16 +96,6 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: artifacts/ton-x86-64-windows/tolk.exe
           asset_name: tolk.exe
-          tag: ${{ inputs.tag }}
-
-      # mac x86-64
-
-      - name: Upload Mac x86-64 single artifact - tolk
-        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: artifacts/ton-x86_64-macos/tolk
-          asset_name: tolk-mac-x86-64
           tag: ${{ inputs.tag }}
 
       # mac arm64

@@ -80,6 +80,8 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
   void add_static_nodes_from_config(AdnlNodesList nodes) override;
   void add_static_peer(AdnlNode node) override;
   void del_static_peer(AdnlNodeIdShort id) override;
+  std::set<td::uint32> update_custom_quic_endpoints(AdnlNodeIdShort local_id, QuicEndpoints endpoints,
+                                                    bool add) override;
 
   void receive_packet(td::IPAddress addr, AdnlCategoryMask cat_mask, td::BufferSlice data) override;
   void receive_decrypted_packet(AdnlNodeIdShort dst, AdnlPacket data, td::uint64 serialized_size) override;
@@ -106,6 +108,7 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
   }
   void add_id_ex(AdnlNodeIdFull id, AdnlAddressList addr_list, td::uint8 cat, td::uint32 mode) override;
   void del_id(AdnlNodeIdShort id, td::Promise<td::Unit> promise) override;
+  void enable_native_adnl_ingress(AdnlNodeIdShort id) override;
   void subscribe(AdnlNodeIdShort dst, std::string prefix, std::unique_ptr<Callback> callback) override;
   void unsubscribe(AdnlNodeIdShort dst, std::string prefix) override;
   void add_local_id_callback(std::unique_ptr<LocalIdCallback> callback) override;
@@ -114,6 +117,7 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
   void get_addr_list(AdnlNodeIdShort id, td::Promise<AdnlAddressList> promise) override;
   void get_self_node(AdnlNodeIdShort id, td::Promise<AdnlNode> promise) override;
   void get_peer_node(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, td::Promise<AdnlNode> promise) override;
+  void get_cached_peer_node(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, td::Promise<AdnlNode> promise) override;
   void start_up() override;
   void register_channel(AdnlChannelIdShort id, AdnlNodeIdShort local_id,
                         td::actor::ActorId<AdnlChannel> channel) override;
@@ -137,6 +141,8 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
     }
     return td::Status::Error(ErrorCode::notready, "static node not found");
   }
+  void get_quic_endpoint(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, bool allow_discovery,
+                         td::Promise<td::IPAddress> promise) override;
   td::actor::Task<> collect(metrics::Context ctx) override;
   void absorb_metrics(AdnlPeerPairMetrics delta, td::Promise<td::Unit> done) override;
   void record_query_duration(AdnlNodeIdShort src, td::int32 magic, double seconds, bool ok) override {
@@ -208,9 +214,12 @@ class AdnlPeerTableImpl : public AdnlPeerTable {
   td::actor::ActorId<dht::Dht> dht_node_;
   std::map<AdnlNodeIdShort, AdnlNode> config_static_nodes_;
   std::map<AdnlNodeIdShort, AdnlNode> static_nodes_;
+  // Multiple overlays may independently register the same (local id, peer id) route.
+  std::multimap<std::pair<AdnlNodeIdShort, AdnlNodeIdShort>, td::IPAddress> custom_quic_endpoints_;
 
   std::map<AdnlNodeIdShort, PeerInfo> peers_;
   std::map<AdnlNodeIdShort, LocalIdInfo> local_ids_;
+  std::set<AdnlNodeIdShort> native_adnl_ingress_ids_;
   std::map<AdnlChannelIdShort, std::pair<td::actor::ActorId<AdnlChannel>, td::uint8>> channels_;
   std::vector<std::unique_ptr<LocalIdCallback>> local_id_callbacks_;
 

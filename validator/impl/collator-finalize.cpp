@@ -215,10 +215,10 @@ td::actor::Task<bool> Collator::create_block_candidate() {
     }
   }
   auto job = CollatedData::finalize(std::move(data), virtual_shards_ != nullptr).start_immediate();
-  td::Result<td::BufferSlice> block;
+  td::Result<block::BlockDataWithHashes> serialized;
   {
     td::ScopedRealCpuTimer::Guard timer{work_timer_, &stats_.work_time.create_block_candidate};
-    block = vm::std_boc_serialize(new_block, 31);
+    serialized = block::serialize_block_with_hashes(new_block);
   }
   td::Result<CollatedData::Result> result;
   {
@@ -230,8 +230,8 @@ td::actor::Task<bool> Collator::create_block_candidate() {
     };
     result = co_await std::move(job).wrap();
   }
-  if (block.is_error()) {
-    co_return fatal_error(block.move_as_error_prefix("cannot serialize block: "));
+  if (serialized.is_error()) {
+    co_return fatal_error(serialized.move_as_error_prefix("cannot serialize block: "));
   }
   if (result.is_error()) {
     co_return fatal_error(result.move_as_error_prefix("cannot finalize collated data: "));
@@ -246,7 +246,9 @@ td::actor::Task<bool> Collator::create_block_candidate() {
     co_return false;
   }
   td::ScopedRealCpuTimer::Guard timer{work_timer_, &stats_.work_time.create_block_candidate};
-  co_return publish_block_candidate(block.move_as_ok(), std::move(completed.data));
+  auto block = serialized.move_as_ok();
+  block_boc_hashes_ = std::move(block.boc_hashes);
+  co_return publish_block_candidate(std::move(block.data), std::move(completed.data));
 }
 
 }  // namespace ton::validator

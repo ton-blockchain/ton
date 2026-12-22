@@ -3,9 +3,94 @@
 #include <cstdint>
 #include <functional>
 
+#include "td/utils/SipHash.h"
 #include "td/utils/common.h"
 
+#if TD_HAVE_ABSL
+#include <absl/hash/hash.h>
+#endif
+
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
 namespace td {
+
+template <class T>
+struct TableHash;
+
+namespace detail {
+template <class T>
+uint64 sip_hash_words(const T &words) {
+  return sip_hash13(Slice(reinterpret_cast<const char *>(&words), sizeof(words)));
+}
+
+struct TableHashState {
+  uint64 hash{};
+
+  template <class T>
+  static uint64 field_word(const T &value) {
+    if constexpr ((std::is_integral_v<T> || std::is_enum_v<T>) && sizeof(T) <= sizeof(uint64)) {
+      return static_cast<uint64>(value);
+    } else {
+      return TableHash<T>{}(value);
+    }
+  }
+
+  template <class... Ts>
+  static TableHashState combine(TableHashState state, const Ts &...fields) {
+    const uint64 words[] = {state.hash, field_word(fields)...};
+    return {sip_hash_words(words)};
+  }
+};
+}  // namespace detail
+
+// Hash keys used by the in-memory tables with the per-process SipHash key.
+template <class T>
+struct TableHash {
+  std::size_t operator()(const T &key) const {
+    if constexpr (std::is_integral_v<T> || std::is_enum_v<T>) {
+      static_assert(std::has_unique_object_representations_v<T>);
+      return static_cast<std::size_t>(detail::sip_hash_words(key));
+    } else if constexpr (std::is_pointer_v<T>) {
+      return static_cast<std::size_t>(detail::sip_hash_words(reinterpret_cast<std::uintptr_t>(key)));
+    } else if constexpr (std::is_same_v<T, string> || std::is_same_v<T, std::string_view> || std::is_same_v<T, Slice> ||
+                         std::is_same_v<T, CSlice>) {
+      return static_cast<std::size_t>(sip_hash13(key.empty() ? Slice() : Slice(key.data(), key.size())));
+    } else if constexpr (requires { table_hash_bytes(key); }) {
+      return static_cast<std::size_t>(sip_hash13(table_hash_bytes(key)));
+    } else {
+      // Retain an unknown key's native customization and its equality semantics.
+#if TD_HAVE_ABSL
+      return static_cast<std::size_t>(detail::sip_hash_words(absl::Hash<T>{}(key)));
+#else
+      if constexpr (requires { std::hash<T>{}(key); }) {
+        return static_cast<std::size_t>(detail::sip_hash_words(std::hash<T>{}(key)));
+      } else {
+        return static_cast<std::size_t>(AbslHashValue(detail::TableHashState{}, key).hash);
+      }
+#endif
+    }
+  }
+};
+
+namespace detail {
+template <class Tuple>
+struct TableTupleHash {
+  std::size_t operator()(const Tuple &key) const {
+    return std::apply(
+        [](const auto &...fields) { return static_cast<std::size_t>(TableHashState::combine({}, fields...).hash); },
+        key);
+  }
+};
+}  // namespace detail
+
+template <class A, class B>
+struct TableHash<std::pair<A, B>> : detail::TableTupleHash<std::pair<A, B>> {};
+
+template <class... Ts>
+struct TableHash<std::tuple<Ts...>> : detail::TableTupleHash<std::tuple<Ts...>> {};
 
 template <class EqT, class KeyT>
 bool is_hash_table_key_empty(const KeyT &key) {
@@ -23,7 +108,9 @@ inline uint32 randomize_hash(uint32 h) {
 
 template <class Type>
 struct Hash {
-  uint32 operator()(const Type &value) const;
+  uint32 operator()(const Type &value) const {
+    return static_cast<uint32>(TableHash<Type>{}(value));
+  }
 };
 
 template <class Type>
@@ -32,36 +119,6 @@ struct Hash<Type *> {
     return Hash<uint64>()(reinterpret_cast<std::uintptr_t>(pointer));
   }
 };
-
-template <>
-inline uint32 Hash<char>::operator()(const char &value) const {
-  return randomize_hash(static_cast<uint32>(value));
-}
-
-template <>
-inline uint32 Hash<int32>::operator()(const int32 &value) const {
-  return randomize_hash(static_cast<uint32>(value));
-}
-
-template <>
-inline uint32 Hash<uint32>::operator()(const uint32 &value) const {
-  return randomize_hash(value);
-}
-
-template <>
-inline uint32 Hash<int64>::operator()(const int64 &value) const {
-  return randomize_hash(static_cast<uint32>(value + (value >> 32)));
-}
-
-template <>
-inline uint32 Hash<uint64>::operator()(const uint64 &value) const {
-  return randomize_hash(static_cast<uint32>(value + (value >> 32)));
-}
-
-template <>
-inline uint32 Hash<string>::operator()(const string &value) const {
-  return static_cast<uint32>(std::hash<string>()(value));
-}
 
 inline uint32 combine_hashes(uint32 first_hash, uint32 second_hash) {
   return first_hash * 2023654985u + second_hash;

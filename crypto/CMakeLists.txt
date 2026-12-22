@@ -11,6 +11,7 @@ set(TON_CRYPTO_CORE_SOURCE
   openssl/rand.cpp
   vm/boc.cpp
   vm/large-boc-serializer.cpp
+  vm/excno.cpp
   tl/tlblib.cpp
 
   Ed25519.h
@@ -48,6 +49,7 @@ set(TON_CRYPTO_CORE_SOURCE
   vm/cells/LevelMask.cpp
   vm/cells/MerkleProof.cpp
   vm/cells/MerkleUpdate.cpp
+  vm/cells/CompactMerkleUpdate.cpp
 
   vm/dict.h
   vm/cells/Cell.h
@@ -62,12 +64,14 @@ set(TON_CRYPTO_CORE_SOURCE
   vm/cells/LevelMask.h
   vm/cells/MerkleProof.h
   vm/cells/MerkleUpdate.h
+  vm/cells/CompactMerkleUpdate.h
   vm/cells/PrunnedCell.h
   vm/cells/UsageCell.h
   vm/cells/VirtualCell.h
 
   vm/cells.h
   vm/cellslice.h
+  vm/excno.hpp
 
   vm/db/StaticBagOfCellsDb.h
   vm/db/StaticBagOfCellsDb.cpp
@@ -113,7 +117,6 @@ set(TON_CRYPTO_SOURCE
   vm/cp0.h
   vm/debugops.h
   vm/dictops.h
-  vm/excno.hpp
   vm/fmt.hpp
   vm/log.h
   vm/memo.h
@@ -249,14 +252,19 @@ set(ED25519_TEST_SOURCE
   PARENT_SCOPE
 )
 
-set(TONDB_TEST_SOURCE
+set(BOC_COMPRESSION_TEST_SOURCE
   ${CMAKE_CURRENT_SOURCE_DIR}/test/test-boc-compression.cpp
+  PARENT_SCOPE
+)
+
+set(TONDB_TEST_SOURCE
   ${CMAKE_CURRENT_SOURCE_DIR}/test/test-db.cpp
   PARENT_SCOPE
 )
 
 set(CELLS_TEST_SOURCE
   ${CMAKE_CURRENT_SOURCE_DIR}/test/test-cells.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/test-boc.cpp
   PARENT_SCOPE
 )
 

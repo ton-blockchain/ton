@@ -235,10 +235,7 @@ int exec_set_global_common(VmState* st, unsigned idx) {
   }
   static auto empty_tuple = Ref<Tuple>{true};
   st->set_c7(empty_tuple);  // optimization; use only if no exception can be thrown until true set_c7()
-  auto tpay = tuple_extend_set_index(tuple, idx, std::move(x));
-  if (tpay > 0) {
-    st->consume_tuple_gas(tpay);
-  }
+  tuple_extend_set_index(tuple, idx, std::move(x), st);
   st->set_c7(std::move(tuple));
   return 0;
 }
@@ -559,11 +556,11 @@ td::RefInt256 generate_randu256(VmState* st) {
   }
   static auto empty_tuple = Ref<Tuple>{true};
   st->set_c7(empty_tuple);  // optimization; use only if no exception can be thrown until true set_c7()
+  st->consume_tuple_gas(t1);
+  st->consume_tuple_gas(tuple);
   tuple.write()[0].clear();
   t1.write().at(randseed_idx) = std::move(seedv);
-  st->consume_tuple_gas(t1);
   tuple.write().at(0) = std::move(t1);
-  st->consume_tuple_gas(tuple);
   st->set_c7(std::move(tuple));
   return res;
 }
@@ -619,13 +616,12 @@ int exec_set_rand(VmState* st, bool mix) {
   }
   static auto empty_tuple = Ref<Tuple>{true};
   st->set_c7(empty_tuple);  // optimization; use only if no exception can be thrown until true set_c7()
-  tuple.write()[0].clear();
-  auto tpay = tuple_extend_set_index(t1, randseed_idx, std::move(x));
-  if (tpay > 0) {
-    st->consume_tuple_gas(tpay);
+  if (tuple.is_unique()) {
+    tuple.unique_write()[0].clear();
   }
-  tuple.unique_write()[0] = std::move(t1);
+  tuple_extend_set_index(t1, randseed_idx, std::move(x), st);
   st->consume_tuple_gas(tuple);
+  tuple.write()[0] = std::move(t1);
   st->set_c7(std::move(tuple));
   return 0;
 }

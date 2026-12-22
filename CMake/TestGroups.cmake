@@ -1,0 +1,48 @@
+# RegressionTester can rename the answer file and creates a sibling .cache
+# directory. Seed each CTest entry from the checked-in answers independently.
+function(ton_isolated_test target name)
+  set(workdir "${CMAKE_CURRENT_BINARY_DIR}/test-work/${name}")
+  file(MAKE_DIRECTORY "${workdir}")
+  set(options)
+  if(target IN_LIST TON_REGRESSION_TESTS)
+    configure_file(test/regression-tests.ans "${workdir}/regression-tests.ans" COPYONLY)
+    set(options --regression regression-tests.ans --filter -Bench)
+  endif()
+  add_test(NAME ${name} COMMAND ${target} ${options} ${ARGN} WORKING_DIRECTORY "${workdir}")
+  set_property(TEST ${name} PROPERTY ENVIRONMENT "TON_TEST_TIMINGS=case-times.tsv")
+  add_dependencies(all-tests ${target})
+endfunction()
+
+# Register each exact name once. The correctness group runs the complement,
+# so new cases are covered even before they are assigned to a stress group.
+function(ton_stress_group target group)
+  cmake_parse_arguments(PARSE_ARGV 2 group_args "" "" "ARGS")
+  get_property(assigned TARGET ${target} PROPERTY TON_STRESS_TESTS)
+  set(filters)
+  foreach(case IN LISTS group_args_UNPARSED_ARGUMENTS)
+    if(case IN_LIST assigned)
+      message(FATAL_ERROR "${target} test ${case} belongs to multiple stress groups")
+    endif()
+    list(APPEND assigned ${case})
+    list(APPEND filters --include-test ${case})
+  endforeach()
+  if(NOT filters)
+    message(FATAL_ERROR "Missing cases for ${target}-${group}")
+  endif()
+  set_property(TARGET ${target} PROPERTY TON_STRESS_TESTS "${assigned}")
+  ton_isolated_test(${target} ${target}-${group} ${filters} ${group_args_ARGS})
+  # Some cases are compiled only on platforms with the corresponding feature.
+  set_tests_properties(${target}-${group} PROPERTIES LABELS "stress;${target}"
+                       SKIP_REGULAR_EXPRESSION "No matching tests in this build")
+endfunction()
+
+function(ton_correctness_group target)
+  cmake_parse_arguments(PARSE_ARGV 1 group_args "" "" "ARGS")
+  get_property(assigned TARGET ${target} PROPERTY TON_STRESS_TESTS)
+  set(filters)
+  foreach(case IN LISTS assigned)
+    list(APPEND filters --exclude-test ${case})
+  endforeach()
+  ton_isolated_test(${target} ${target}-correctness ${filters} ${group_args_ARGS})
+  set_tests_properties(${target}-correctness PROPERTIES LABELS "correctness;${target}")
+endfunction()

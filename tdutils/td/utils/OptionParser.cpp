@@ -18,8 +18,8 @@
 */
 
 #include <cstring>
-#include <unordered_map>
 
+#include "td/utils/HashMap.h"
 #include "td/utils/OptionParser.h"
 #include "td/utils/misc.h"
 
@@ -90,8 +90,8 @@ void OptionParser::add_alias(Slice name, Slice original) {
 }
 
 Result<vector<char *>> OptionParser::run(int argc, char *argv[], int expected_non_option_count) {
-  std::unordered_map<char, const Option *> short_options;
-  std::unordered_map<string, const Option *> long_options;
+  HashMap<char, const Option *> short_options;
+  HashMap<string, const Option *> long_options;
   for (auto &opt : options_) {
     if (opt.short_key != '\0') {
       short_options[opt.short_key] = &opt;

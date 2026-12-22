@@ -75,6 +75,7 @@ class ValidatorRegistryWatcher : public td::actor::Actor {
  public:
   virtual void add_validator_key(PublicKeyHash key_hash) = 0;
   virtual void del_validator_key(PublicKeyHash key_hash) = 0;
+  virtual void init_addresses(Ref<MasterchainState> mc_state) = 0;
   virtual void update(Ref<MasterchainState> mc_state, Ref<ValidatorManagerOptions> opts) = 0;
 
   static td::actor::ActorOwn<ValidatorRegistryWatcher> create(td::actor::ActorId<ValidatorManager> manager,

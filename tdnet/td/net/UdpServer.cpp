@@ -44,6 +44,7 @@ class UdpServerImpl : public UdpServer {
   bool is_closing_{false};
 
   void start_up() override;
+  void tear_down() override;
   void on_fd_updated();
 
   void loop() override;
@@ -144,6 +145,11 @@ void UdpServerImpl::hangup() {
 }
 void UdpServerImpl::hangup_shared() {
   stop();
+}
+
+void UdpServerImpl::tear_down() {
+  fd_.close();
+  callback_->on_udp_socket_closed();
 }
 
 class TcpClient : public td::actor::Actor, td::ObserverBase {

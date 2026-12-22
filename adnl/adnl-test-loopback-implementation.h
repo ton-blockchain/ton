@@ -36,9 +36,12 @@ class TestLoopbackNetworkManager : public ton::adnl::AdnlNetworkManager {
 
   void add_self_addr(td::IPAddress addr, AdnlCategoryMask cat_mask, td::uint32 priority) override {
   }
+  void set_enabled(bool enabled) override {
+    enabled_ = enabled;
+  }
   void send_udp_packet(ton::adnl::AdnlNodeIdShort src_id, ton::adnl::AdnlNodeIdShort dst_id, td::IPAddress dst_addr,
                        td::uint32 priority, td::BufferSlice data) override {
-    if (allowed_sources_.count(src_id) == 0 || allowed_destinations_.count(dst_id) == 0) {
+    if (!enabled_ || allowed_sources_.count(src_id) == 0 || allowed_destinations_.count(dst_id) == 0) {
       // just drop
       return;
     }
@@ -80,6 +83,7 @@ class TestLoopbackNetworkManager : public ton::adnl::AdnlNetworkManager {
   std::set<AdnlNodeIdShort> allowed_sources_;
   std::set<AdnlNodeIdShort> allowed_destinations_;
   std::unique_ptr<Callback> callback_;
+  bool enabled_ = true;
   double loss_probability_ = 0.0;
 };
 

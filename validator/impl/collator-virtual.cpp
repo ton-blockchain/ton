@@ -199,7 +199,8 @@ td::Status Collator::VirtualShards::Worker::init(Collator& parent, unsigned inde
   block_limits_.usage_tree = state_usage_tree_.get();
   block_limit_status_ = std::make_unique<block::BlockLimitStatus>(block_limits_);
   if (full_collated_data_) {
-    state_usage_tree_->set_cell_load_callback([this](const vm::LoadedCell& cell) { on_cell_loaded(cell); });
+    state_usage_tree_->set_cell_load_callback(
+        [this](const vm::LoadedCell& cell, bool& repeat_callback) { on_cell_loaded(cell, repeat_callback); });
   }
   prev_state_root_pure_ = parent.prev_state_root_pure_;
   auto prev_state_root = vm::UsageCell::create(prev_state_root_pure_, state_usage_tree_->root_ptr());
@@ -649,7 +650,8 @@ void Collator::VirtualShards::clear_requests() {
 
 td::Status Collator::init_virtual_shards() {
   auto count = params_.collator_opts->virtual_shards;
-  if (!count || is_masterchain() || before_split_ || after_split_ || after_merge_) {
+  // The virtual proof merger currently produces only legacy Merkle updates.
+  if (!count || is_masterchain() || before_split_ || after_split_ || after_merge_ || compact_merkle_update_) {
     return td::Status::OK();
   }
   if (count > 64 || (count & (count - 1))) {

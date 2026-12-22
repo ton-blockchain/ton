@@ -21,7 +21,7 @@
 #include "validator/fabric.h"
 #include "validator/impl/external-message.hpp"
 #include "vm/boc.h"
-#include "vm/cells/MerkleUpdate.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/dict.h"
 
 namespace bench::collation {
@@ -31,6 +31,7 @@ constexpr td::Slice kJettonWorkloadName = "wallet-v5-jetton-transfer";
 constexpr td::Slice kTransferWorkloadName = "wallet-v5-transfer";
 constexpr td::uint32 kWorkloadVersion = 1;
 constexpr td::Slice kExternalPattern = "externals/%04d.boc";
+constexpr td::Slice kFullCollatedPath = "candidate/collated-full.boc";
 
 td::Result<Workload> parse_workload_name(td::Slice name) {
   if (name == kJettonWorkloadName) {
@@ -214,7 +215,7 @@ auto block_json(const ton::BlockIdExt& id) {
 }
 
 td::Result<ArtifactInfo> inspect_artifact(td::Slice path, td::Slice bytes) {
-  TRY_RESULT(roots, vm::std_boc_deserialize_multi(bytes));
+  TRY_RESULT(roots, vm::std_boc_deserialize_multi(bytes, vm::BagOfCells::default_max_roots, path == kFullCollatedPath));
   if (roots.empty() || roots.size() > std::numeric_limits<td::uint32>::max()) {
     return td::Status::Error(PSLICE() << path << " has an invalid root count");
   }
@@ -273,46 +274,65 @@ std::string external_path(td::uint32 index) {
   return buffer;
 }
 
-td::Result<td::uint64> extract_gen_utime_ms(td::Slice collated_data, bool require_full) {
-  TRY_RESULT(roots, vm::std_boc_deserialize_multi(collated_data));
-  td::optional<td::uint64> result;
-  bool have_proof = false;
-  for (const auto& root : roots) {
-    bool is_special = false;
-    auto slice = vm::load_cell_slice_special(root, is_special);
-    if (!slice.is_valid()) {
-      return td::Status::Error("cannot inspect collated-data root");
-    }
-    if (is_special) {
-      if (slice.special_type() != vm::Cell::SpecialType::MerkleProof) {
-        return td::Status::Error("collated data has an unexpected special root");
+struct CollatedData {
+  td::uint64 gen_utime_ms{0};
+  td::Ref<vm::Cell> consensus;
+};
+
+td::Result<CollatedData> parse_collated_data(td::Slice collated_data, bool require_full) {
+  TRY_RESULT(roots, vm::std_boc_deserialize_multi(collated_data, vm::BagOfCells::default_max_roots, require_full));
+  CollatedData result;
+  std::set<td::Bits256> pending;
+  bool have_state = false;
+  bool seen_separator = false;
+  for (auto& root : roots) {
+    if (seen_separator) {
+      if (!pending.erase(root->get_hash(0).as_bits256())) {
+        return td::Status::Error("unexpected or duplicate collated proof root");
       }
-      have_proof = true;
       continue;
     }
-    have_proof |= block::gen::t_AccountStorageDictProof.has_valid_tag(slice);
-    if (!block::gen::t_ConsensusExtraData.has_valid_tag(slice)) {
-      continue;
+    bool special = false;
+    auto slice = vm::load_cell_slice_special(root, special);
+    if (!slice.is_valid() || special || root->get_level() != 0) {
+      return td::Status::Error("invalid collated-data metadata root");
     }
-    if (result || !block::gen::t_ConsensusExtraData.validate_ref(10000, root)) {
-      return td::Status::Error("collated data has duplicate or invalid ConsensusExtraData");
+    if (block::gen::t_ConsensusExtraData.has_valid_tag(slice)) {
+      block::gen::ConsensusExtraData::Record record;
+      if (result.consensus.not_null() || !tlb::unpack_cell(root, record)) {
+        return td::Status::Error("collated data has duplicate or invalid ConsensusExtraData");
+      }
+      result.gen_utime_ms = record.gen_utime_ms;
+      result.consensus = std::move(root);
+    } else if (!require_full) {
+      return td::Status::Error("preloaded collated data must contain only ConsensusExtraData");
+    } else if (block::gen::t_CollatedDataRootState.has_valid_tag(slice)) {
+      block::gen::CollatedDataRootState::Record record;
+      if (have_state || !tlb::unpack_cell(root, record) || !pending.insert(record.hash).second) {
+        return td::Status::Error("invalid or duplicate CollatedDataRootState");
+      }
+      have_state = true;
+    } else if (block::gen::t_CollatedDataRootStorageDict.has_valid_tag(slice)) {
+      block::gen::CollatedDataRootStorageDict::Record record;
+      if (!tlb::unpack_cell(root, record) || !pending.insert(record.hash).second) {
+        return td::Status::Error("invalid or duplicate CollatedDataRootStorageDict");
+      }
+    } else if (block::gen::t_CollatedDataSeparator.has_valid_tag(slice)) {
+      if (!block::gen::t_CollatedDataSeparator.validate_ref(10000, root)) {
+        return td::Status::Error("invalid CollatedDataSeparator");
+      }
+      seen_separator = true;
+    } else {
+      return td::Status::Error("unexpected collated-data metadata root");
     }
-    block::gen::ConsensusExtraData::Record record;
-    if (!tlb::unpack_cell(root, record)) {
-      return td::Status::Error("cannot unpack ConsensusExtraData");
-    }
-    result = record.gen_utime_ms;
   }
-  if (!result) {
+  if (result.consensus.is_null()) {
     return td::Status::Error("collated data has no ConsensusExtraData");
   }
-  if (have_proof != require_full) {
-    if (require_full) {
-      return td::Status::Error("full collated data has no proof roots");
-    }
-    return td::Status::Error("preloaded collated data still has proof roots");
+  if (require_full && (!have_state || !seen_separator || !pending.empty())) {
+    return td::Status::Error("full collated data requires a state descriptor, separator and matching proof roots");
   }
-  return result.value();
+  return result;
 }
 
 td::Status verify_canonical_full_shard_ident(td::Ref<vm::CellSlice> encoded, ton::WorkchainId workchain,
@@ -372,12 +392,13 @@ td::Result<CandidateFacts> inspect_candidate(const ton::BlockCandidate& candidat
   if (previous_state_root.is_null()) {
     return td::Status::Error("candidate previous state root is null");
   }
-  TRY_STATUS(vm::MerkleUpdate::validate(facts.block.state_update));
-  TRY_STATUS(vm::MerkleUpdate::may_apply(previous_state_root, facts.block.state_update));
-  TRY_RESULT(successor, vm::MerkleUpdate::apply(previous_state_root, facts.block.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::unpack_validate_header(facts.block.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::may_apply(previous_state_root, facts.block.state_update));
+  TRY_RESULT(successor, vm::AnyMerkleUpdate::apply(previous_state_root, facts.block.state_update));
   TRY_STATUS(verify_canonical_full_state(candidate.id, successor, "candidate successor state"));
   facts.successor_state_root = successor->get_hash().bits();
-  TRY_RESULT_ASSIGN(facts.gen_utime_ms, extract_gen_utime_ms(candidate.collated_data.as_slice(), full_collated));
+  TRY_RESULT(sidecar, parse_collated_data(candidate.collated_data.as_slice(), full_collated));
+  facts.gen_utime_ms = sidecar.gen_utime_ms;
   if (facts.gen_utime_ms / 1000 != facts.info.gen_utime) {
     return td::Status::Error("candidate gen_utime and ConsensusExtraData gen_utime_ms disagree");
   }
@@ -480,10 +501,8 @@ td::Status verify_block_state_target(const ton::BlockIdExt& block_id, const td::
     return td::Status::Error("block artifact header does not reproduce its id");
   }
   TRY_STATUS(verify_canonical_full_shard_ident(info.shard, block_id.id.workchain, "block artifact header"));
-  TRY_STATUS(vm::MerkleUpdate::validate(block_record.state_update));
-  vm::CellSlice update{vm::NoVm(), block_record.state_update};
-  if (!update.is_valid() || update.special_type() != vm::Cell::SpecialType::MerkleUpdate || update.size_refs() != 2 ||
-      update.prefetch_ref(1)->get_hash(0) != state_root->get_hash()) {
+  TRY_RESULT(update, vm::AnyMerkleUpdate::unpack_validate_header(block_record.state_update));
+  if (update.new_hash != state_root->get_hash().as_bits256()) {
     return td::Status::Error("block Merkle update target does not match the supplied state root");
   }
   return td::Status::OK();
@@ -646,7 +665,8 @@ td::Result<LoadedArtifact> load_artifact(const std::string& directory, td::Slice
   if (data.size() != expected.size || td::sha256_bits256(data.as_slice()) != expected.sha256) {
     return td::Status::Error(PSLICE() << "artifact " << key << " byte size or SHA256 mismatch");
   }
-  TRY_RESULT(roots, vm::std_boc_deserialize_multi(data.as_slice()));
+  TRY_RESULT(roots, vm::std_boc_deserialize_multi(data.as_slice(), vm::BagOfCells::default_max_roots,
+                                                  required_path == kFullCollatedPath));
   if (roots.size() != expected.root_hashes.size()) {
     return td::Status::Error(PSLICE() << "artifact " << key << " root occurrence count mismatch");
   }
@@ -738,6 +758,16 @@ td::Slice collation_corpus_workload_name(Workload workload) {
   return workload == Workload::Transfer ? kTransferWorkloadName : kJettonWorkloadName;
 }
 
+td::Result<td::BufferSlice> strip_collated_data_proofs(td::Slice collated_data) {
+  TRY_RESULT(full, parse_collated_data(collated_data, true));
+  TRY_RESULT(stripped, vm::std_boc_serialize(std::move(full.consensus), 2));
+  TRY_RESULT(preloaded, parse_collated_data(stripped.as_slice(), false));
+  if (preloaded.gen_utime_ms != full.gen_utime_ms) {
+    return td::Status::Error("proof stripping changed ConsensusExtraData timestamp");
+  }
+  return stripped;
+}
+
 td::Result<std::string> write_collation_corpus(td::CSlice directory_slice, const FixtureConfig& config,
                                                const Fixture& fixture, const ton::BlockCandidate& full_candidate,
                                                const ton::BlockCandidate& preloaded_candidate, td::uint64 transactions,
@@ -818,7 +848,7 @@ td::Result<std::string> write_collation_corpus(td::CSlice directory_slice, const
   }
   TRY_STATUS(write_single_root_artifact(directory, "candidate_block", "candidate/block.boc",
                                         full_candidate.data.as_slice(), facts.root, artifacts));
-  TRY_STATUS(write_inspected_artifact(directory, "candidate_collated_full", "candidate/collated-full.boc",
+  TRY_STATUS(write_inspected_artifact(directory, "candidate_collated_full", kFullCollatedPath,
                                       full_candidate.collated_data.as_slice(), artifacts));
   TRY_STATUS(write_inspected_artifact(directory, "candidate_collated_preloaded", "candidate/collated-preloaded.boc",
                                       preloaded_candidate.collated_data.as_slice(), artifacts));
@@ -988,17 +1018,6 @@ td::Result<LoadedCorpus> load_collation_corpus(td::CSlice directory_slice) {
     return td::Status::Error("expected transaction count must be exactly the workload multiple of the transfer count");
   }
 
-  TRY_RESULT(shard_state_artifact, load_artifact(directory, "shard_prev_state", "states/shard-prev.boc", artifacts));
-  if (shard_state_artifact.roots.size() != 1 ||
-      td::Bits256{shard_state_artifact.roots[0]->get_hash().bits()} != loaded.fixture.prev_id.root_hash ||
-      block::compute_file_hash(shard_state_artifact.data) != loaded.fixture.prev_id.file_hash) {
-    return td::Status::Error("previous state artifact does not reproduce the previous block id");
-  }
-  loaded.fixture.state_root = shard_state_artifact.roots[0];
-  TRY_STATUS(verify_empty_previous_state(loaded.fixture.prev_id, loaded.fixture.state_root));
-  TRY_RESULT_ASSIGN(loaded.fixture.prev_state,
-                    ton::validator::create_shard_state(loaded.fixture.prev_id, loaded.fixture.state_root));
-
   TRY_RESULT(masterchain_state_artifact,
              load_artifact(directory, "masterchain_state", "states/masterchain.boc", artifacts));
   if (masterchain_state_artifact.roots.size() != 1) {
@@ -1012,6 +1031,23 @@ td::Result<LoadedCorpus> load_collation_corpus(td::CSlice directory_slice) {
   if (loaded.fixture.mc_state.is_null()) {
     return td::Status::Error("masterchain state artifact has the wrong dynamic type");
   }
+  const int global_version = loaded.fixture.mc_state->get_global_version();
+  if (global_version < kBenchmarkGlobalVersion) {
+    return td::Status::Error(PSLICE() << "corpus global version " << global_version << " is below the minimum "
+                                      << kBenchmarkGlobalVersion << ", regenerate the corpus");
+  }
+
+  TRY_RESULT(shard_state_artifact, load_artifact(directory, "shard_prev_state", "states/shard-prev.boc", artifacts));
+  if (shard_state_artifact.roots.size() != 1 ||
+      td::Bits256{shard_state_artifact.roots[0]->get_hash().bits()} != loaded.fixture.prev_id.root_hash ||
+      block::compute_file_hash(shard_state_artifact.data) != loaded.fixture.prev_id.file_hash) {
+    return td::Status::Error("previous state artifact does not reproduce the previous block id");
+  }
+  loaded.fixture.state_root = shard_state_artifact.roots[0];
+  TRY_STATUS(verify_empty_previous_state(loaded.fixture.prev_id, loaded.fixture.state_root));
+  TRY_RESULT_ASSIGN(loaded.fixture.prev_state,
+                    ton::validator::create_shard_state(loaded.fixture.prev_id, loaded.fixture.state_root));
+
   auto registered_shard = loaded.fixture.mc_state->get_shard_from_config(loaded.fixture.shard);
   if (registered_shard.is_null() || registered_shard->top_block_id() != loaded.fixture.prev_id) {
     return td::Status::Error("masterchain state does not register the corpus predecessor");
@@ -1057,8 +1093,7 @@ td::Result<LoadedCorpus> load_collation_corpus(td::CSlice directory_slice) {
   }
 
   TRY_RESULT(candidate_block_artifact, load_artifact(directory, "candidate_block", "candidate/block.boc", artifacts));
-  TRY_RESULT(full_collated_artifact,
-             load_artifact(directory, "candidate_collated_full", "candidate/collated-full.boc", artifacts));
+  TRY_RESULT(full_collated_artifact, load_artifact(directory, "candidate_collated_full", kFullCollatedPath, artifacts));
   TRY_RESULT(preloaded_collated_artifact,
              load_artifact(directory, "candidate_collated_preloaded", "candidate/collated-preloaded.boc", artifacts));
   if (candidate_block_artifact.roots.size() != 1 ||

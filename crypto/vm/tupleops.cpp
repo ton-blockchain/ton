@@ -73,6 +73,7 @@ int exec_null_swap_if_many(VmState* st, bool cond, int depth, int count) {
 int exec_mktuple_common(VmState* st, unsigned n) {
   Stack& stack = st->get_stack();
   stack.check_underflow(n);
+  st->consume_tuple_gas(n);
   Ref<Tuple> ref{true};
   auto& tuple = ref.unique_write();
   tuple.reserve(n);
@@ -80,7 +81,6 @@ int exec_mktuple_common(VmState* st, unsigned n) {
     tuple.push_back(std::move(stack[i]));
   }
   stack.pop_many(n);
-  st->consume_tuple_gas(n);
   stack.push_tuple(std::move(ref));
   return 0;
 }
@@ -136,6 +136,7 @@ int exec_tuple_quiet_index_var(VmState* st) {
 
 int do_explode_tuple(VmState* st, Ref<Tuple> tuple, unsigned n) {
   auto& stack = st->get_stack();
+  st->consume_tuple_gas(n);
   if (tuple.is_unique()) {
     auto& tw = tuple.unique_write();
     for (unsigned i = 0; i < n; i++) {
@@ -147,7 +148,6 @@ int do_explode_tuple(VmState* st, Ref<Tuple> tuple, unsigned n) {
       stack.push(t[i]);
     }
   }
-  st->consume_tuple_gas(n);
   return 0;
 }
 
@@ -213,8 +213,8 @@ int exec_tuple_set_index_common(VmState* st, unsigned idx) {
   if (idx >= tuple->size()) {
     throw VmError{Excno::range_chk, "tuple index out of range"};
   }
-  tuple.write()[idx] = std::move(x);
   st->consume_tuple_gas(tuple);
+  tuple.write()[idx] = std::move(x);
   stack.push(std::move(tuple));
   return 0;
 }
@@ -240,10 +240,7 @@ int exec_tuple_quiet_set_index_common(VmState* st, unsigned idx) {
   if (idx >= 255) {
     throw VmError{Excno::range_chk, "tuple index out of range"};
   }
-  auto tpay = tuple_extend_set_index(tuple, idx, std::move(x));
-  if (tpay > 0) {
-    st->consume_tuple_gas(tpay);
-  }
+  tuple_extend_set_index(tuple, idx, std::move(x), st);
   stack.push_maybe_tuple(std::move(tuple));
   return 0;
 }
@@ -299,8 +296,8 @@ int exec_tuple_push(VmState* st) {
   stack.check_underflow(2);
   auto x = stack.pop();
   auto t = stack.pop_tuple_range(254);
+  st->consume_tuple_gas((unsigned)t->size() + 1);
   t.write().push_back(std::move(x));
-  st->consume_tuple_gas(t);
   stack.push(std::move(t));
   return 0;
 }
@@ -309,9 +306,9 @@ int exec_tuple_pop(VmState* st) {
   Stack& stack = st->get_stack();
   VM_LOG(st) << "execute TPOP";
   auto t = stack.pop_tuple_range(255, 1);
+  st->consume_tuple_gas((unsigned)t->size() - 1);
   auto x = std::move(t.write().back());
   t.write().pop_back();
-  st->consume_tuple_gas(t);
   stack.push(std::move(t));
   stack.push(std::move(x));
   return 0;

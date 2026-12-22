@@ -127,16 +127,15 @@ void WaitBlockData::start() {
   } else if (try_get_candidate_ && !handle_->id().is_masterchain()) {
     try_get_candidate_ = false;
     td::actor::send_closure(manager_, &ValidatorManager::get_cached_candidate_data, handle_->id(),
-                            [SelfId = actor_id(this), id = handle_->id()](td::Result<td::BufferSlice> R) {
+                            [SelfId = actor_id(this)](td::Result<block::BlockDataWithHashes> R) {
                               if (R.is_error()) {
                                 td::actor::send_closure(SelfId, &WaitBlockData::start);
                               } else {
-                                td::actor::send_closure(SelfId, &WaitBlockData::loaded_data,
-                                                        ReceivedBlock{id, R.move_as_ok()}, false);
+                                td::actor::send_closure(SelfId, &WaitBlockData::loaded_data, R.move_as_ok(), false);
                               }
                             });
   } else {
-    auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<ReceivedBlock> R) {
+    auto P = td::PromiseCreator::lambda([SelfId = actor_id(this)](td::Result<block::BlockDataWithHashes> R) {
       if (R.is_error()) {
         td::actor::send_closure(SelfId, &WaitBlockData::failed_to_get_block_data_from_net,
                                 R.move_as_error_prefix("net error: "));
@@ -166,8 +165,8 @@ void WaitBlockData::failed_to_get_block_data_from_net(td::Status reason) {
                td::Timestamp::in(0.1));
 }
 
-void WaitBlockData::loaded_data(ReceivedBlock block, bool from_manager) {
-  auto X = create_block(std::move(block));
+void WaitBlockData::loaded_data(block::BlockDataWithHashes data, bool from_manager) {
+  auto X = create_block(handle_->id(), std::move(data));
   if (X.is_error()) {
     if (from_manager) {
       LOG(WARNING) << "bad block from cache: " << X.move_as_error();

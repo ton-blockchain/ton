@@ -60,10 +60,11 @@ class AdnlNetworkManagerImpl : public AdnlNetworkManager {
     }
   };
   struct UdpSocketDesc {
-    UdpSocketDesc(td::uint16 port, td::actor::ActorOwn<td::UdpServer> server) : port(port), server(std::move(server)) {
+    explicit UdpSocketDesc(td::uint16 port) : port(port) {
     }
     td::uint16 port;
     td::actor::ActorOwn<td::UdpServer> server;
+    bool closing = false;
     size_t in_desc{std::numeric_limits<size_t>::max()};
     td::UdpServerStats reflected;  // cumulative socket counters already folded into metrics_
   };
@@ -87,6 +88,7 @@ class AdnlNetworkManagerImpl : public AdnlNetworkManager {
   }
 
   void add_self_addr(td::IPAddress addr, AdnlCategoryMask cat_mask, td::uint32 priority) override;
+  void set_enabled(bool enabled) override;
   void send_udp_packet(AdnlNodeIdShort src_id, AdnlNodeIdShort dst_id, td::IPAddress dst_addr, td::uint32 priority,
                        td::BufferSlice data) override;
 
@@ -100,6 +102,7 @@ class AdnlNetworkManagerImpl : public AdnlNetworkManager {
 
   size_t add_listening_udp_port(td::uint16 port);
   void receive_udp_message(td::UdpMessage message, size_t idx);
+  void on_udp_socket_closed(size_t idx);
 
   td::actor::Task<> collect(metrics::Context ctx) override;
 
@@ -111,6 +114,9 @@ class AdnlNetworkManagerImpl : public AdnlNetworkManager {
   }
 
   std::unique_ptr<Callback> callback_;
+  bool enabled_ = true;
+
+  void open_socket(size_t idx);
 
   std::map<td::uint32, std::vector<OutDesc>> out_desc_;
   std::vector<InDesc> in_desc_;

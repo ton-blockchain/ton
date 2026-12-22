@@ -11,6 +11,7 @@
 #include "keyring/keyring.h"
 #include "overlay/overlays.h"
 #include "td/actor/BusRuntime.h"
+#include "td/utils/CancellationToken.h"
 #include "ton/ton-types.h"
 #include "validator/collator-scoreboard.hpp"
 
@@ -72,8 +73,11 @@ struct CandidateReceived {
 struct ValidationRequest {
   using ReturnType = ValidateCandidateResult;
 
-  ChainStateRef state;
   CandidateRef candidate;
+  std::vector<BlockIdExt> prev_block_ids;
+  std::vector<Ref<vm::Cell>> prev_state_roots;  // optional - not required in basechain with full collated data
+  bool is_prev_normal_tip;
+  td::CancellationToken cancellation_token = {};
 
   std::string contents_to_string() const;
   static std::string response_to_string(const ReturnType&);
@@ -244,6 +248,10 @@ class Bus : public td::actor::Bus {
   std::unique_ptr<Db> db;
 
   td::Promise<td::Unit> stop_promise;
+
+  bool is_masterchain() const {
+    return shard.is_masterchain();
+  }
 };
 
 using BusHandle = td::actor::BusHandle<Bus>;

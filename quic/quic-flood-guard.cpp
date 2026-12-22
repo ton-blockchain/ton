@@ -3,7 +3,7 @@
 #include <string_view>
 
 #include "metrics/tl-traffic-bucket.h"
-#include "td/utils/algorithm.h"
+#include "td/utils/HashMap.h"
 #include "td/utils/logging.h"
 
 #include "quic-flood-guard.h"
@@ -709,7 +709,7 @@ void FloodGuard::tick(td::Timestamp now) {
   close_inactive_untrusted(now);
   conn_rate_.cleanup();
   if (discouraged_sweep_at_ && discouraged_sweep_at_.is_in_past(now)) {  // admit() also drops them lazily
-    td::table_remove_if(discouraged_, [&](const auto &it) { return it.second.until.is_in_past(now); });
+    erase_if(discouraged_, [&](const auto &it) { return it.second.until.is_in_past(now); });
     discouraged_sweep_at_ =
         discouraged_.empty() ? td::Timestamp::never() : td::Timestamp::in(DISCOURAGED_SWEEP_PERIOD, now);
   }
@@ -959,7 +959,7 @@ void FloodGuard::evict_over_count_budget() {
   };
   std::vector<IpLoad> loads;
   {
-    std::unordered_map<std::string_view, size_t> index;  // views into Conn::ip: gone before the first close
+    td::HashMap<std::string_view, size_t> index;  // views into Conn::ip: gone before the first close
     size_t rank = 0;
     for (auto cid : untrusted_lru_) {
       auto [it, inserted] = index.try_emplace(conns_.at(cid)->ip, loads.size());

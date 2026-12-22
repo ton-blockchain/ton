@@ -114,6 +114,8 @@ class TestsRunner : public TestContext {
 
   void add_test(string name, unique_ptr<Test> test);
   void add_substr_filter(string str);
+  // Exact inclusions form a union. Exclusions and substring filters still apply.
+  void add_test_filter(string name, bool include);
   void set_stress_flag(bool flag);
   void set_pretty_output(bool flag);
   void run_all();
@@ -133,6 +135,8 @@ class TestsRunner : public TestContext {
   bool stress_flag_{false};
   bool pretty_output_{false};
   vector<string> substr_filters_;
+  vector<string> included_tests_;
+  vector<string> excluded_tests_;
   vector<std::pair<string, unique_ptr<Test>>> tests_;
   vector<string> failed_tests_;
   size_t passed_tests_{0};

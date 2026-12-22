@@ -16,6 +16,9 @@
 
     Copyright 2017-2020 Telegram Systems LLP
 */
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <map>
 
@@ -166,6 +169,10 @@ void TestsRunner::add_substr_filter(string str) {
   substr_filters_.push_back(std::move(str));
 }
 
+void TestsRunner::add_test_filter(string name, bool include) {
+  (include ? included_tests_ : excluded_tests_).push_back(std::move(name));
+}
+
 void TestsRunner::set_regression_tester(unique_ptr<RegressionTester> regression_tester) {
   regression_tester_ = std::move(regression_tester);
 }
@@ -198,7 +205,10 @@ bool TestsRunner::run_all_step() {
     auto &name = tests_[state_.it].first;
     auto test = tests_[state_.it].second.get();
     if (!state_.is_running) {
-      bool ok = true;
+      auto contains_name = [&](const vector<string> &names) {
+        return std::find(names.begin(), names.end(), name) != names.end();
+      };
+      bool ok = (included_tests_.empty() || contains_name(included_tests_)) && !contains_name(excluded_tests_);
       for (const auto &filter : substr_filters_) {
         bool is_match = name.find(filter.substr(1)) != string::npos;
         if (is_match != (filter[0] == '+')) {
@@ -226,6 +236,11 @@ bool TestsRunner::run_all_step() {
 
     auto passed = Time::now() - state_.start;
     auto real_passed = Time::now_unadjusted() - state_.start_unadjusted;
+    // The test clock can be frozen or advanced by the case itself.
+    if (auto path = std::getenv("TON_TEST_TIMINGS")) {
+      static std::ofstream timings(path);
+      timings << name << '\t' << real_passed << '\t' << (test_failed_ ? "failed" : "passed") << std::endl;
+    }
     if (test_failed_) {
       if (pretty_output_) {
         std::cerr << "FAIL" << std::endl;
@@ -235,9 +250,9 @@ bool TestsRunner::run_all_step() {
       }
       any_test_failed_ = true;
     } else {
+      ++passed_tests_;
       if (pretty_output_) {
         std::cerr << "PASS in " << (PSTRING() << format::as_time(passed)) << std::endl;
-        ++passed_tests_;
       } else if (real_passed + 1e-9 > passed) {
         LOG(ERROR) << format::as_time(passed);
       } else {
@@ -254,6 +269,9 @@ bool TestsRunner::run_all_step() {
 
   auto ret = state_.it != state_.end;
   if (!ret) {
+    if (!included_tests_.empty() && !passed_tests_ && !any_test_failed_) {
+      std::cerr << "No matching tests in this build" << std::endl;
+    }
     if (pretty_output_) {
       if (failed_tests_.empty()) {
         std::cerr << passed_tests_ << " test(s) passed" << std::endl;

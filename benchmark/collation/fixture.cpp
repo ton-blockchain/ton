@@ -14,7 +14,7 @@
 #include "vm/boc.h"
 #include "vm/cells/CellBuilder.h"
 #include "vm/cells/CellSlice.h"
-#include "vm/cells/MerkleUpdate.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/dict.h"
 
 namespace bench::collation {
@@ -182,7 +182,7 @@ td::Result<td::Ref<vm::Cell>> config_from_smc(const block::gen::ShardStateUnspli
   }
 }
 
-// Stage ConfigParam 19 as a real pending configuration-contract change.  The
+// Stage ConfigParams 8 and 19 as a real pending configuration-contract change.  The
 // effective MC0 McStateExtra deliberately keeps the old root: the untimed MC1
 // bootstrap observes the changed contract data, emits a key block, rotates
 // catchain/shard groups, and installs this root into its McStateExtra.
@@ -208,6 +208,16 @@ td::Status stage_global_id_config_change_impl(block::gen::ShardStateUnsplit::Rec
     return td::Status::Error("fixture starts with divergent effective and configuration-contract roots");
   }
 
+  auto param8 = config.lookup_ref(td::BitArray<32>{8});
+  block::gen::GlobalVersion::Record global_version;
+  if (param8.is_null() || !tlb::unpack_cell(param8, global_version)) {
+    return td::Status::Error("cannot unpack ConfigParam 8 from fixture masterchain state");
+  }
+  global_version.version = kBenchmarkGlobalVersion;
+  if (!tlb::pack_cell(param8, global_version) ||
+      !config.set_ref(td::BitArray<32>{8}, param8, vm::Dictionary::SetMode::Replace)) {
+    return td::Status::Error("cannot replace ConfigParam 8 in configuration dictionary");
+  }
   td::Ref<vm::Cell> param19;
   if (!block::gen::ConfigParam{19}.cell_pack_cons19(param19, state.global_id) ||
       !block::gen::ConfigParam{19}.validate_ref(param19) ||
@@ -216,7 +226,7 @@ td::Status stage_global_id_config_change_impl(block::gen::ShardStateUnsplit::Rec
   }
   auto pending_config = config.get_root_cell();
   if (!block::valid_config_data(pending_config, config_addr, true, true)) {
-    return td::Status::Error("configuration dictionary with ConfigParam 19 is invalid");
+    return td::Status::Error("configuration dictionary with ConfigParams 8 and 19 is invalid");
   }
   TRY_STATUS(require_global_id_config(pending_config, state.global_id, "pending configuration"));
 
@@ -328,9 +338,10 @@ td::Status stage_global_id_config_change(block::gen::ShardStateUnsplit::Record& 
   try {
     return stage_global_id_config_change_impl(state, extra);
   } catch (vm::VmError& error) {
-    return error.as_status("cannot stage ConfigParam 19 in the configuration smart-contract account: ");
+    return error.as_status("cannot stage ConfigParams 8 and 19 in the configuration smart-contract account: ");
   } catch (vm::VmVirtError& error) {
-    return error.as_status("cannot stage ConfigParam 19 in a virtualized configuration smart-contract account: ");
+    return error.as_status(
+        "cannot stage ConfigParams 8 and 19 in a virtualized configuration smart-contract account: ");
   }
 }
 
@@ -660,9 +671,9 @@ td::Status apply_masterchain_bootstrap(Fixture& fixture, const ton::BlockCandida
       !tlb::csr_unpack(previous_extra.r1.validator_info, previous_validator_info)) {
     return td::Status::Error("cannot unpack pre-bootstrap masterchain validator info");
   }
-  TRY_STATUS(vm::MerkleUpdate::validate(block_record.state_update));
-  TRY_STATUS(vm::MerkleUpdate::may_apply(previous_root, block_record.state_update));
-  TRY_RESULT(next_root, vm::MerkleUpdate::apply(previous_root, block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::unpack_validate_header(block_record.state_update));
+  TRY_STATUS(vm::AnyMerkleUpdate::may_apply(previous_root, block_record.state_update));
+  TRY_RESULT(next_root, vm::AnyMerkleUpdate::apply(previous_root, block_record.state_update));
   TRY_STATUS(verify_bootstrapped_masterchain_config(next_root, previous_validator_info.catchain_seqno));
   {
     block::ShardState unpacked;
@@ -672,6 +683,11 @@ td::Status apply_masterchain_bootstrap(Fixture& fixture, const ton::BlockCandida
   td::Ref<ton::validator::MasterchainState> next_mc_state{std::move(next_shard_state)};
   if (next_mc_state.is_null()) {
     return td::Status::Error("masterchain bootstrap produced a non-masterchain state");
+  }
+  const int global_version = next_mc_state->get_global_version();
+  if (global_version != kBenchmarkGlobalVersion) {
+    return td::Status::Error(PSLICE() << "masterchain bootstrap activated global version " << global_version
+                                      << ", expected " << kBenchmarkGlobalVersion);
   }
   auto base_descriptor = next_mc_state->get_shard_from_config(fixture.shard);
   if (base_descriptor.is_null() || base_descriptor->top_block_id() != fixture.prev_id) {

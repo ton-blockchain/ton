@@ -1,12 +1,11 @@
 #pragma once
 
 #include <string>
-#include <unordered_map>
 
 #include "adnl/utils.hpp"
+#include "td/utils/HashMap.h"
 #include "td/utils/Status.h"
 #include "td/utils/Time.h"
-#include "td/utils/algorithm.h"
 
 namespace ton::quic {
 
@@ -33,7 +32,7 @@ class QuicConnectionRateLimiters {
     if (!(cleanup_at_ && cleanup_at_.is_in_past())) {
       return;
     }
-    td::table_remove_if(limiters_, [](const auto &it) { return it.second.is_full(); });
+    erase_if(limiters_, [](const auto &it) { return it.second.is_full(); });
     cleanup_at_ = limiters_.empty() ? td::Timestamp::never() : td::Timestamp::in(10.0);
   }
 
@@ -50,7 +49,7 @@ class QuicConnectionRateLimiters {
 
   td::uint32 capacity_ = 0;
   double period_ = 0.0;
-  std::unordered_map<std::string, adnl::RateLimiter> limiters_;
+  td::HashMap<std::string, adnl::RateLimiter> limiters_;
   td::Timestamp cleanup_at_ = td::Timestamp::never();
 };
 

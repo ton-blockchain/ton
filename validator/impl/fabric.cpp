@@ -51,16 +51,14 @@ td::actor::ActorOwn<LiteServerCache> create_liteserver_cache_actor(td::actor::Ac
 }
 
 td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, td::BufferSlice data, td::Ref<vm::Cell> root) {
-  auto res = BlockQ::create(block_id, std::move(data), std::move(root));
-  if (res.is_error()) {
-    return res.move_as_error();
-  } else {
-    return td::Ref<BlockData>{res.move_as_ok()};
-  }
+  TRY_RESULT(res, BlockQ::create(block_id, std::move(data), std::move(root)));
+  return td::Ref<BlockData>{res};
 }
 
-td::Result<td::Ref<BlockData>> create_block(ReceivedBlock data) {
-  return create_block(data.id, std::move(data.data));
+td::Result<td::Ref<BlockData>> create_block(BlockIdExt block_id, block::BlockDataWithHashes data,
+                                            td::Ref<vm::Cell> root) {
+  TRY_RESULT(res, BlockQ::create(block_id, std::move(data), std::move(root)));
+  return td::Ref<BlockData>{res};
 }
 
 td::Result<td::Ref<Proof>> create_proof(BlockIdExt masterchain_block_id, td::BufferSlice proof) {

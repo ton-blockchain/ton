@@ -139,12 +139,20 @@ CellUsageTree::NodeId CellUsageTree::get_child(NodeId node_id, unsigned ref_id) 
 }
 
 void CellUsageTree::on_load(NodeId node_id, const Cell::LoadedCell& loaded_cell) {
-  if (ignore_loads_ || nodes_[node_id].is_loaded) {
+  if (ignore_loads_ || !nodes_[node_id].call_load_callback) {
     return;
   }
+  if (load_journal_) {
+    // A previous storage-stat read may have left this node loaded with its callback still enabled.
+    load_journal_->push_back({node_id, nodes_[node_id].is_loaded, nodes_[node_id].call_load_callback});
+  }
   nodes_[node_id].is_loaded = true;
+  bool repeat_callback = false;
   if (cell_load_callback_) {
-    cell_load_callback_(node_id, loaded_cell);
+    cell_load_callback_(loaded_cell, repeat_callback);
+  }
+  if (!repeat_callback) {
+    nodes_[node_id].call_load_callback = false;
   }
 }
 
@@ -172,24 +180,10 @@ CellUsageTree::NodeId CellUsageTree::create_node(NodeId parent_id, Ref<Cell> cel
   return res;
 }
 
-void CellUsageTree::set_cell_load_callback(std::function<void(const LoadedCell&)> f) {
-  if (!f) {
-    cell_load_callback_ = {};
-  } else {
-    cell_load_callback_ = std::bind(f, std::placeholders::_2);
-  }
-}
-
 void CellUsageTree::Recorder::begin_epoch(CellUsageTree* tree) {
-  CHECK(!tree_ && tree);
+  CHECK(!tree_ && tree && !tree->load_journal_);
   tree_ = tree;
-  previous_callback_ = std::move(tree_->cell_load_callback_);
-  tree_->cell_load_callback_ = [this](NodeId node_id, const LoadedCell& cell) {
-    journal_.push_back(node_id);
-    if (previous_callback_) {
-      previous_callback_(node_id, cell);
-    }
-  };
+  tree_->load_journal_ = &journal_;
 }
 
 CellUsageTree::Recorder::Checkpoint CellUsageTree::Recorder::checkpoint() const {
@@ -199,15 +193,18 @@ CellUsageTree::Recorder::Checkpoint CellUsageTree::Recorder::checkpoint() const 
 
 void CellUsageTree::Recorder::commit_epoch() {
   CHECK(tree_);
-  tree_->cell_load_callback_ = std::move(previous_callback_);
+  tree_->load_journal_ = nullptr;
   tree_ = nullptr;
   journal_.clear();
 }
 
 void CellUsageTree::Recorder::rollback(Checkpoint checkpoint) {
   CHECK(tree_ && checkpoint <= journal_.size());
-  for (size_t i = journal_.size(); i > checkpoint; --i) {
-    tree_->nodes_[journal_[i - 1]].is_loaded = false;
+  while (journal_.size() > checkpoint) {
+    const auto& change = journal_.back();
+    auto& node = tree_->nodes_[change.node_id];
+    node.is_loaded = change.is_loaded;
+    node.call_load_callback = change.call_load_callback;
     journal_.pop_back();
   }
 }

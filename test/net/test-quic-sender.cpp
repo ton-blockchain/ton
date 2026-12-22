@@ -603,6 +603,11 @@ class TestRunner : public td::actor::Actor {
     td::actor::send_closure(node.network_manager, &ton::adnl::AdnlNetworkManager::add_self_addr, addr,
                             std::move(cat_mask), 0);
 
+    // collect() asks the UDP server itself, so its FD listener is queued for
+    // polling before a short QUIC exchange can finish and stop the scheduler.
+    ton::metrics::Sink sink;
+    co_await td::actor::ask(node.network_manager, &ton::adnl::AdnlNetworkManager::collect, ton::metrics::Context{sink});
+
     co_await td::actor::ask(node.keyring, &ton::keyring::Keyring::add_key, node.key, true);
 
     auto addr_list = make_addr_list(ip, port);
@@ -2259,6 +2264,140 @@ TEST(QuicSender, BasicQuery) {
     auto resp2 = co_await t.send_query(b, a, "b-to-a");
     ASSERT_EQ(resp2.as_slice(), td::Slice("Qb-to-a"));
 
+    co_return td::Unit{};
+  });
+}
+
+TEST(QuicSender, RegistryIsolation) {
+  run_test([](TestRunner& t) -> td::actor::Task<td::Unit> {
+    auto a = co_await t.create_node("a", next_port());
+    auto b = co_await t.create_node("b", next_port());
+    auto b_key = ton::adnl::AdnlNodeIdFull{b.key.compute_public_key()};
+    td::IPAddress b_quic;
+    b_quic.init_host_port(b.ip, b.port + 1000).ensure();
+    ton::quic::QuicServer::IpAllowlist loopback{b_quic.get_ipv4()};
+
+    // A configured and cached address is insufficient even when the IP is allowed.
+    ton::adnl::AdnlNodesList configured;
+    configured.push(ton::adnl::AdnlNode{b_key, make_addr_list(b.ip, b.port)});
+    co_await td::actor::ask(a.adnl, &ton::adnl::Adnl::add_static_nodes_from_config, std::move(configured));
+    co_await td::actor::ask(a.adnl, &ton::adnl::Adnl::get_peer_node, a.id, b.id);
+    co_await td::actor::ask(a.quic_sender, &ton::quic::QuicSender::set_transport_isolation, true, loopback);
+    co_await td::actor::ask(b.quic_sender, &ton::quic::QuicSender::set_transport_isolation, true,
+                            ton::quic::QuicServer::IpAllowlist{});
+    auto unknown = co_await t.send_query_ex(a, b, "no registry address", 1.0, 1024).wrap();
+    ASSERT_TRUE(unknown.is_error());
+    ASSERT_EQ(unknown.error().code(), ton::ErrorCode::notready);
+
+    auto addresses = make_addr_list(b.ip, b.port + 1);
+    addresses.add_quic_addr(b_quic).ensure();
+    co_await td::actor::ask(a.adnl, &ton::adnl::Adnl::add_static_peer,
+                            ton::adnl::AdnlNode{b_key, std::move(addresses)});
+    auto blocked = co_await t.send_query_ex(a, b, "source IP denied", 0.4, 1024).wrap();
+    ASSERT_TRUE(blocked.is_error());
+    ASSERT_TRUE(!(co_await t.node_has_peer_connection(b, a.id)));
+    auto metrics = co_await t.collect_quic_metrics(b);
+    auto isolated = metric_value(metrics, "ton_quic_wire_dropped_total{direction=\"in\",reason=\"isolated\"}");
+    ASSERT_TRUE(isolated.has_value() && *isolated > 0);
+    assert_metric(metrics, "ton_quic_wire_dropped_total{direction=\"in\",reason=\"limited\"}", 0);
+
+    co_await td::actor::ask(b.quic_sender, &ton::quic::QuicSender::set_transport_isolation, true, loopback);
+    co_await t.warmup(a, b);
+    auto response = co_await t.send_query(a, b, "registry endpoint");
+    ASSERT_EQ(response.as_slice(), td::Slice("Qregistry endpoint"));
+
+    co_await td::actor::ask(b.quic_sender, &ton::quic::QuicSender::set_transport_isolation, true,
+                            ton::quic::QuicServer::IpAllowlist{});
+    auto deadline = td::Timestamp::in(3.0);
+    while (co_await t.node_has_peer_connection(b, a.id)) {
+      ASSERT_TRUE(!deadline.is_in_past());
+      co_await td::actor::coro_sleep(td::Timestamp::in(0.01));
+    }
+    co_return td::Unit{};
+  });
+}
+
+TEST(QuicSender, CustomOverlayEndpoints) {
+  run_test([](TestRunner& t) -> td::actor::Task<td::Unit> {
+    auto a = co_await t.create_node("a", next_port());
+    auto b = co_await t.create_node("b", next_port());
+    td::IPAddress a_quic, b_quic;
+    a_quic.init_ipv4_port(a.ip, a.port + 1000).ensure();
+    b_quic.init_ipv4_port(b.ip, b.port + 1000).ensure();
+    using Sender = ton::quic::QuicSender;
+    using Allowlist = ton::quic::QuicServer::IpAllowlist;
+    using Adnl = ton::adnl::Adnl;
+    Adnl::QuicEndpoints to_a{{a.id, a_quic}}, to_b{{b.id, b_quic}};
+    auto update = [](TestNode& node, Adnl::QuicEndpoints endpoints, bool add) -> td::actor::Task<> {
+      auto ips =
+          co_await td::actor::ask(node.adnl, &Adnl::update_custom_quic_endpoints, node.id, std::move(endpoints), add);
+      co_await td::actor::ask(node.quic_sender, &Sender::set_custom_overlay_ips, std::move(ips));
+      co_return td::Unit{};
+    };
+
+    // Two overlays share the same route. Neither peer has a registry or cached address.
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, Allowlist{});
+    co_await update(a, to_b, true);
+    co_await update(a, to_b, true);
+    co_await update(a, to_b, false);
+    co_await update(b, to_a, true);
+    co_await td::actor::ask(b.quic_sender, &Sender::set_transport_isolation, true, Allowlist{});
+    ASSERT_EQ((co_await t.send_query(a, b, "custom")).as_slice(), td::Slice("Qcustom"));
+
+    // As with registry updates, a live connection survives while its IP remains allowed.
+    Allowlist loopback{b_quic.get_ipv4()};
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, loopback);
+    co_await update(a, to_b, false);
+    ASSERT_EQ((co_await t.send_query(a, b, "reuse")).as_slice(), td::Slice("Qreuse"));
+
+    // Evict the connection. Restoring the IP alone must not restore the removed route.
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, Allowlist{});
+    auto deadline = td::Timestamp::in(3.0);
+    while (co_await t.node_has_peer_connection(a, b.id)) {
+      ASSERT_TRUE(!deadline.is_in_past());
+      co_await td::actor::coro_sleep(td::Timestamp::in(0.01));
+    }
+    co_await td::actor::ask(a.quic_sender, &Sender::set_transport_isolation, true, loopback);
+    auto missing = co_await t.send_query_ex(a, b, "removed", 1.0, 1024).wrap();
+    ASSERT_TRUE(missing.is_error());
+    ASSERT_EQ(missing.error().code(), ton::ErrorCode::notready);
+
+    // A public peer must also be able to dial an isolated peer using only its configured endpoint.
+    co_await td::actor::ask(b.quic_sender, &Sender::set_transport_isolation, false, Allowlist{});
+    ASSERT_EQ((co_await t.send_query(b, a, "reverse")).as_slice(), td::Slice("Qreverse"));
+
+    // A valid registry endpoint takes precedence over a stale configured port.
+    auto b_key = ton::adnl::AdnlNodeIdFull{b.key.compute_public_key()};
+    co_await td::actor::ask(a.adnl, &ton::adnl::Adnl::add_static_peer,
+                            ton::adnl::AdnlNode{b_key, make_addr_list(b.ip, b.port)});
+    to_b.at(b.id) = a_quic;
+    co_await update(a, to_b, true);
+    ASSERT_EQ((co_await t.send_query(a, b, "registry")).as_slice(), td::Slice("Qregistry"));
+    co_return td::Unit{};
+  });
+}
+
+TEST(QuicSender, NativeAdnlTransportCanResume) {
+  run_test([](TestRunner& t) -> td::actor::Task<td::Unit> {
+    auto node = co_await t.create_node("native-adnl", next_port());
+    auto has_socket_count = [&](td::uint64 count) -> td::actor::Task<bool> {
+      ton::metrics::Sink sink;
+      co_await td::actor::ask(node.network_manager, &ton::adnl::AdnlNetworkManager::collect,
+                              ton::metrics::Context{sink}.with_name("ton"));
+      auto metrics = std::move(sink).build().render();
+      co_return has_metric(metrics, "ton_adnl_wire_listening_sockets", count);
+    };
+    ASSERT_TRUE(co_await has_socket_count(1));
+    co_await td::actor::ask(node.network_manager, &ton::adnl::AdnlNetworkManager::set_enabled, false);
+    ASSERT_TRUE(co_await has_socket_count(0));
+
+    // Re-enable before the asynchronous socket shutdown has necessarily completed.
+    co_await td::actor::ask(node.network_manager, &ton::adnl::AdnlNetworkManager::set_enabled, true);
+    auto deadline = td::Timestamp::in(3.0);
+    while (!(co_await has_socket_count(1))) {
+      ASSERT_TRUE(!deadline.is_in_past());
+      co_await td::actor::coro_sleep(td::Timestamp::in(0.01));
+    }
     co_return td::Unit{};
   });
 }
@@ -5603,6 +5742,10 @@ int main(int argc, char* argv[]) {
                [](td::Slice arg) { g_config.timeout = td::to_double(arg); });
   p.add_option('f', "filter", "run only tests matching filter",
                [](td::Slice arg) { td::TestsRunner::get_default().add_substr_filter(arg.str()); });
+  p.add_option('\0', "include-test", "include an exact test name (repeatable)",
+               [](td::Slice arg) { td::TestsRunner::get_default().add_test_filter(arg.str(), true); });
+  p.add_option('\0', "exclude-test", "exclude an exact test name (repeatable)",
+               [](td::Slice arg) { td::TestsRunner::get_default().add_test_filter(arg.str(), false); });
   p.add_checked_option('N', "nodes", "large scale test: number of nodes (default 5, 0 to skip)", [](td::Slice arg) {
     TRY_RESULT(v, td::to_integer_safe<int>(arg));
     g_config.large_nodes = v;

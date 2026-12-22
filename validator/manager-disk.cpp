@@ -60,26 +60,8 @@ void ValidatorManagerImpl::validate_block_proof_link(BlockIdExt block_id, td::Bu
   UNREACHABLE();
 }
 
-void ValidatorManagerImpl::got_next_masterchain_block(ReceivedBlock block, td::Promise<BlockHandle> promise) {
+void ValidatorManagerImpl::got_next_masterchain_block(Ref<BlockData> block, td::Promise<BlockHandle> promise) {
   UNREACHABLE();
-}
-
-void ValidatorManagerImpl::wait_state_by_prev_blocks(BlockIdExt block_id, std::vector<BlockIdExt> prev_blocks,
-                                                     td::Promise<td::Ref<ShardState>> promise) {
-  if (prev_blocks.empty() || prev_blocks.size() > 2) {
-    promise.set_error(td::Status::Error("invalid prev blocks count for state request"));
-    return;
-  }
-
-  if (prev_blocks.size() == 1) {
-    LOG(DEBUG) << "Requesting state for single prev block " << prev_blocks[0] << " for " << block_id;
-    wait_block_state_short(prev_blocks[0], 0, td::Timestamp::in(10.0), false, std::move(promise));
-    return;
-  }
-
-  LOG(DEBUG) << "Requesting merged state for prev blocks " << prev_blocks[0] << " and " << prev_blocks[1] << " for "
-             << block_id;
-  wait_block_state_merge(prev_blocks[0], prev_blocks[1], 0, td::Timestamp::in(10.0), std::move(promise));
 }
 
 void ValidatorManagerImpl::sync_complete(td::Promise<td::Unit> promise) {
@@ -975,8 +957,7 @@ td::actor::Task<> ValidatorManagerImpl::start_up_advance_mc() {
     if (!next_handle->is_applied()) {
       break;
     }
-    auto data = co_await td::actor::ask(actor_id(this), &ValidatorManager::get_block_data, next_handle);
-    auto block = CO_TRY(create_block(next_handle->id(), std::move(data)));
+    auto block = co_await td::actor::ask(actor_id(this), &ValidatorManager::get_block_data_from_db, next_handle);
     auto [task, promise] = td::actor::StartedTask<>::make_bridge();
     run_apply_block_query(next_handle->id(), block, next_handle->id(), actor_id(this), td::Timestamp::in(10.0),
                           std::move(promise));

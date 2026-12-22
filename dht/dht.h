@@ -46,6 +46,7 @@ class Dht : public td::actor::Actor {
       tl_object_ptr<ton_api::dht_config_Global> conf);
 
   virtual adnl::AdnlNodeIdShort get_id() const = 0;
+  virtual void set_enabled(bool enabled) = 0;
 
   virtual void set_value(DhtValue key_value, td::Promise<td::Unit> result) = 0;
   virtual void get_value(DhtKey key, td::Promise<DhtValue> result) = 0;

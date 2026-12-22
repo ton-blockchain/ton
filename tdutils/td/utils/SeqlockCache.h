@@ -26,6 +26,8 @@
 #include "td/utils/check.h"
 #include "td/utils/common.h"
 
+#include "HashTableUtils.h"
+
 #if !TD_HAVE_ABSL
 #include "td/utils/Slice.h"
 #endif

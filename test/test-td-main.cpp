@@ -43,6 +43,10 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[i], "--filter")) {
       CHECK(i + 1 < argc);
       runner.add_substr_filter(argv[++i]);
+    } else if (!std::strcmp(argv[i], "--include-test") || !std::strcmp(argv[i], "--exclude-test")) {
+      CHECK(i + 1 < argc);
+      bool include = !std::strcmp(argv[i], "--include-test");
+      runner.add_test_filter(argv[++i], include);
     } else if (!std::strcmp(argv[i], "--stress")) {
       runner.set_stress_flag(true);
     } else if (!std::strcmp(argv[i], "--regression")) {

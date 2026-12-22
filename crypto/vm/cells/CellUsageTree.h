@@ -76,8 +76,9 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
   NodeId get_child(NodeId node_id, unsigned ref_id) const;
   NodeId create_child(NodeId node_id, unsigned ref_id, td::Ref<Cell> cell);
 
-  using callback_t = std::function<void(NodeId, const LoadedCell&)>;
-  void set_cell_load_callback(std::function<void(const LoadedCell&)> f);
+  void set_cell_load_callback(std::function<void(const LoadedCell&, bool&)> f) {
+    cell_load_callback_ = std::move(f);
+  }
   void set_ignore_loads(bool value) {
     if (value) {
       ++ignore_loads_;
@@ -89,6 +90,7 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
  private:
   struct Node {
     bool is_loaded{false};
+    bool call_load_callback{true};
     bool has_mark{false};
     bool has_stat_mark{false};
     NodeId parent{0};
@@ -96,8 +98,14 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
     td::Ref<Cell> cell;
     unsigned merkle_depth = 0;
   };
+  struct LoadChange {
+    NodeId node_id;
+    bool is_loaded;
+    bool call_load_callback;
+  };
   std::vector<Node> nodes_;
-  callback_t cell_load_callback_;
+  std::vector<LoadChange>* load_journal_ = nullptr;
+  std::function<void(const LoadedCell&, bool&)> cell_load_callback_;
 
   void on_load(NodeId node_id, const LoadedCell& loaded_cell);
   NodeId create_node(NodeId parent_id, td::Ref<Cell> cell);
@@ -115,7 +123,6 @@ class CellUsageTree::Recorder {
 
  private:
   CellUsageTree* tree_ = nullptr;
-  callback_t previous_callback_ = nullptr;
-  std::vector<NodeId> journal_;
+  std::vector<LoadChange> journal_;
 };
 }  // namespace vm

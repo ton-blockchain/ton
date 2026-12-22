@@ -20,6 +20,7 @@
 #include "block/block-parse.h"
 #include "block/validator-set.h"
 #include "vm/boc.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/cells/MerkleProof.h"
 
 #include "proof.hpp"
@@ -163,7 +164,8 @@ td::Result<td::Ref<vm::Cell>> create_block_state_proof(td::Ref<vm::Cell> root) {
   }
   vm::MerkleProofBuilder mpb{std::move(root)};
   block::gen::Block::Record block;
-  if (!tlb::unpack_cell(mpb.root(), block) || block.state_update->load_cell().is_error()) {
+  if (!tlb::unpack_cell(mpb.root(), block) ||
+      vm::AnyMerkleUpdate::unpack_validate_header(block.state_update).is_error()) {
     return td::Status::Error("invalid block");
   }
   TRY_RESULT(proof, mpb.extract_proof());
@@ -182,14 +184,7 @@ td::Result<RootHash> unpack_block_state_proof(BlockIdExt block_id, td::Ref<vm::C
   if (!tlb::unpack_cell(virt_root, block)) {
     return td::Status::Error("invalid block");
   }
-  vm::CellSlice upd_cs{vm::NoVm(), block.state_update};
-  if (!upd_cs.is_valid()) {
-    return td::Status::Error("cannot unpack Merkle update");
-  }
-  if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4 && upd_cs.size_ext() == 0x20228)) {
-    return td::Status::Error("invalid Merkle update");
-  }
-  return upd_cs.prefetch_ref(1)->get_hash(0).bits();
+  return vm::AnyMerkleUpdate::get_new_state_hash(block.state_update);
 }
 
 }  // namespace validator

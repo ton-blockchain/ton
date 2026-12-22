@@ -97,10 +97,10 @@ jobs:
         echo "Deleting restored cache: ${CACHE_KEY} for ${GITHUB_REF}"
         gh cache delete "${CACHE_KEY}" --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" || true
 
-    - name: Run unit tests
-      run: |
-        cd build
-        ctest --output-on-failure --timeout 1800
+    - name: Run CTest and publish timings
+      uses: ./.github/actions/ctest
+      with:
+        variant: linux-x86-64-shared-${{ matrix.os }}
 
     - name: Prepare Python environment
       run: |

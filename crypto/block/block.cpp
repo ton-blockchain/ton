@@ -29,6 +29,7 @@
 #include "td/utils/tl_storers.h"
 #include "ton/ton-io.hpp"
 #include "ton/ton-shard.h"
+#include "vm/cells/CompactMerkleUpdate.h"
 #include "vm/fmt.hpp"
 
 namespace block {
@@ -748,7 +749,8 @@ td::uint64 BlockLimitStatus::estimate_block_size(const vm::NewCellStorageStat::S
   }
   return 2000 + (sum.bits >> 3) + sum.cells * 12 + sum.internal_refs * 3 + sum.external_refs * 40 + transactions * 200 +
          (extra ? 200 : 0) + extra_out_msgs * 300 + public_library_diff * 700 + pending_msg_descrs * 160 +
-         merkle_update_left_stat.estimate_proof_size();
+         (compact_merkle_update ? merkle_update_right_stat.estimate_size()
+                                : merkle_update_left_stat.estimate_proof_size());
 }
 
 int BlockLimitStatus::classify() const {
@@ -2168,12 +2170,7 @@ td::Status check_block_header(Ref<vm::Cell> block_root, const ton::BlockIdExt& i
     return td::Status::Error("block has invalid not_master flag in its (Merkelized) header");
   }
   if (store_shard_hash_to) {
-    vm::CellSlice upd_cs{vm::NoVm(), blk.state_update};
-    if (!(upd_cs.is_special() && upd_cs.prefetch_long(8) == 4  // merkle update
-          && upd_cs.size_ext() == 0x20228)) {
-      return td::Status::Error("invalid Merkle update in block header");
-    }
-    auto upd_hash = upd_cs.prefetch_ref(1)->get_hash(0);
+    TRY_RESULT(upd_hash, vm::AnyMerkleUpdate::get_new_state_hash(blk.state_update));
     *store_shard_hash_to = upd_hash.bits();
   }
   return td::Status::OK();
@@ -2648,6 +2645,72 @@ bool MsgMetadata::operator==(const MsgMetadata& other) const {
 
 bool MsgMetadata::operator!=(const MsgMetadata& other) const {
   return !(*this == other);
+}
+
+td::Result<td::BufferSlice> serialize_block(td::Ref<vm::Cell> root) {
+  TRY_RESULT(mode_23, is_new_block_serialization_mode(root));
+  return vm::std_boc_serialize(root, mode_23 ? 23 : 31);
+}
+
+td::Result<BlockDataWithHashes> serialize_block_with_hashes(td::Ref<vm::Cell> root) {
+  TRY_RESULT(mode_23, is_new_block_serialization_mode(root));
+  vm::BagOfCells boc;
+  boc.add_root(root);
+  TRY_STATUS(boc.import_cells());
+  BlockDataWithHashes result;
+  TRY_RESULT_ASSIGN(result.data, boc.serialize_to_slice(mode_23 ? 23 : 31));
+  if (mode_23) {
+    TRY_RESULT_ASSIGN(result.boc_hashes, boc.serialize_boc_hashes());
+  }
+  return std::move(result);
+}
+
+td::Result<td::BufferSlice> serialize_block_boc_hashes(td::Ref<vm::Cell> root) {
+  vm::BagOfCells boc;
+  boc.add_root(root);
+  TRY_STATUS(boc.import_cells());
+  return boc.serialize_boc_hashes();
+}
+
+td::Result<bool> is_new_block_serialization_mode(td::Ref<vm::Cell> root) {
+  gen::Block::Record block;
+  gen::BlockInfo::Record info;
+  TRY_BOOL_MSG(gen::unpack_cell(root, block) && gen::unpack_cell(block.info, info), "failed to unpack block");
+  return info.flags & 2;
+}
+
+td::Result<bool> is_new_block_serialization_mode(td::Slice data) {
+  // Try to parse Block and BlockInfo directly from serialized data and get flag
+  vm::BagOfCells::Info header;
+  TRY_BOOL_MSG(header.parse_serialized_header(data) > 0, "failed to parse boc header");
+  TRY_BOOL_MSG(header.total_size == data.size() && header.root_count == 1 && header.has_cache_bits, "bad boc header");
+  auto cells = data.substr(header.data_offset, header.data_size);
+
+  // block#11ef55aa global_id:int32
+  //   info:^BlockInfo value_flow:^ValueFlow
+  //   state_update:^Cell extra:^BlockExtra = Block;
+  vm::CellSerializationInfo root;
+  TRY_STATUS(root.init(cells, header.ref_byte_size));
+  TRY_BOOL_MSG(root.refs_cnt == 4, "wrong number of refs in root");
+  auto idx = header.read_ref(cells.ubegin() + root.refs_offset);
+  TRY_BOOL_MSG(idx > 0 && idx < static_cast<unsigned>(header.cell_count), "bad BlockInfo cell idx");
+
+  auto offset = header.read_offset(data.ubegin() + header.index_offset + (idx - 1) * header.offset_byte_size) >> 1;
+  TRY_BOOL_MSG(offset < cells.size(), "bad BlockInfo cell offset");
+  auto info_cell = cells.substr(offset);
+
+  // block_info#9bc7a987 version:uint32
+  //   not_master:(## 1)
+  //   after_merge:(## 1) before_split:(## 1)
+  //   after_split:(## 1)
+  //   want_split:Bool want_merge:Bool
+  //   key_block:Bool vert_seqno_incr:(## 1)
+  //   flags:(## 8)
+  //   ... = BlockInfo;
+  vm::CellSerializationInfo info;
+  TRY_STATUS(info.init(info_cell, header.ref_byte_size));
+  TRY_BOOL_MSG(info.data_len >= 10, "bad BlockInfo cell");
+  return (info_cell.ubegin()[info.data_offset + 9] & 2) != 0;
 }
 
 }  // namespace block

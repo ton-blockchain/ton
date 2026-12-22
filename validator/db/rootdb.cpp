@@ -34,41 +34,41 @@ namespace ton {
 
 namespace validator {
 
-void RootDb::store_block_data(BlockHandle handle, td::Ref<BlockData> block, td::Promise<td::Unit> promise) {
+td::actor::Task<> RootDb::store_block_data(BlockHandle handle, td::Ref<BlockData> block) {
   if (handle->received()) {
-    promise.set_value(td::Unit());
-    return;
+    co_return {};
   }
-
-  auto P = td::PromiseCreator::lambda(
-      [id = archive_db_.get(), handle, promise = std::move(promise)](td::Result<td::Unit> R) mutable {
-        if (R.is_error()) {
-          promise.set_error(R.move_as_error());
-        } else {
-          handle->set_received();
-          td::actor::send_closure(id, &ArchiveManager::update_handle, std::move(handle), std::move(promise));
-        }
-      });
-
-  td::actor::send_closure(archive_db_, &ArchiveManager::add_file, handle, fileref::Block{handle->id()}, block->data(),
-                          std::move(P));
+  auto data = block->data_with_hashes();
+  auto task = td::actor::ask(archive_db_, &ArchiveManager::add_file, handle, fileref::Block{handle->id()},
+                             std::move(data.data));
+  if (data.boc_hashes) {
+    co_await td::actor::ask(archive_db_, &ArchiveManager::add_file, handle, fileref::BlockHashes{handle->id()},
+                            std::move(data.boc_hashes.value()));
+  }
+  co_await std::move(task);
+  if (data.boc_hashes) {
+    handle->set_stored_boc_hashes();
+  }
+  handle->set_received();
+  co_await td::actor::ask(archive_db_, &ArchiveManager::update_handle, std::move(handle));
+  co_return {};
 }
 
-void RootDb::get_block_data(ConstBlockHandle handle, td::Promise<td::Ref<BlockData>> promise) {
+td::actor::Task<Ref<BlockData>> RootDb::get_block_data(ConstBlockHandle handle) {
   if (!handle->received()) {
-    promise.set_error(td::Status::Error(ErrorCode::notready, "not in db"));
-  } else {
-    auto P = td::PromiseCreator::lambda(
-        [id = handle->id(), promise = std::move(promise)](td::Result<td::BufferSlice> R) mutable {
-          if (R.is_error()) {
-            promise.set_error(R.move_as_error());
-          } else {
-            promise.set_result(create_block(id, R.move_as_ok()));
-          }
-        });
-
-    td::actor::send_closure(archive_db_, &ArchiveManager::get_file, handle, fileref::Block{handle->id()}, std::move(P));
+    co_return td::Status::Error(ErrorCode::notready, "not in db");
   }
+  auto task_data = td::actor::ask(archive_db_, &ArchiveManager::get_file, handle, fileref::Block{handle->id()});
+  td::actor::StartedTask<td::BufferSlice> task_hashes;
+  if (handle->stored_boc_hashes()) {
+    task_hashes = td::actor::ask(archive_db_, &ArchiveManager::get_file, handle, fileref::BlockHashes{handle->id()});
+  }
+  block::BlockDataWithHashes data;
+  data.data = co_await std::move(task_data);
+  if (task_hashes.valid()) {
+    data.boc_hashes = co_await std::move(task_hashes);
+  }
+  co_return create_block(handle->id(), std::move(data));
 }
 
 void RootDb::store_block_signatures(BlockHandle handle, td::Ref<block::BlockSignatureSet> data,

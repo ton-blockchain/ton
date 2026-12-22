@@ -34,8 +34,12 @@ class QuicSender : public adnl::AdnlSenderEx {
                      td::uint64 max_answer_size) override;
   void get_conn_ip_str(adnl::AdnlNodeIdShort l_id, adnl::AdnlNodeIdShort p_id,
                        td::Promise<td::string> promise) override;
+  void get_known_peer_ip_str(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id,
+                             td::Promise<td::string> promise) override;
 
   void set_quic_options(QuicServer::Options options);
+  void set_transport_isolation(bool isolated, QuicServer::IpAllowlist ips);
+  void set_custom_overlay_ips(QuicServer::IpAllowlist ips) override;
   // Emergency lever: shed all untrusted connections and refuse new ones; trusted peers keep working.
   void set_reserved_only(bool reserved_only);
   void add_id(adnl::AdnlNodeIdShort local_id) override;
@@ -91,18 +95,19 @@ class QuicSender : public adnl::AdnlSenderEx {
     static constexpr size_t MAX_WAITERS = 1024;
     Waiter::Queue waiting_ready;
     std::optional<td::Status> init_error{};
-    std::unordered_map<QuicStreamID, PendingQuery> responses{};
-    std::unordered_map<QuicStreamID, PendingMessage> messages{};
+    td::HashMap<QuicStreamID, PendingQuery> responses{};
+    td::HashMap<QuicStreamID, PendingMessage> messages{};
 
     ~Connection();
   };
   class ServerCallback;
 
-  static constexpr int NODE_PORT_OFFSET = 1000;
-
   td::actor::ActorId<adnl::AdnlPeerTable> adnl_;
   td::actor::ActorId<keyring::Keyring> keyring_;
   QuicServer::Options server_options_;
+  QuicServer::IpAllowlist registry_ips_;
+  QuicServer::IpAllowlist custom_ips_;
+  void update_ip_allowlist(bool isolated);
   FloodLimits flood_limits_;
   bool reserved_only_ = false;  // emergency mode: keep only trusted/outbound connections
 
@@ -182,8 +187,6 @@ class QuicSender : public adnl::AdnlSenderEx {
   void record_message_confirmation(Connection& connection, QuicStreamID stream_id, bool ok);
 
   Trust peer_trust(const AdnlPath& path);
-
-  static td::Result<td::IPAddress> get_ip_address(const adnl::AdnlNode& node);
 };
 
 }  // namespace ton::quic

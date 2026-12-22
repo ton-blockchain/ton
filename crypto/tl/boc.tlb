@@ -44,3 +44,9 @@ compiled_smart_contract
   = CompiledSmartContract;
 
 tiny_string#_ len:(#<= 126) str:(len * [ uint8 ]) = TinyString;
+
+serialized_boc_hashes#6e86fa5c
+  cells:(## 32) off_bytes:(## 8) { off_bytes >= 1 } { off_bytes <= 4 }
+  offsets:(cells * ##(off_bytes * 8))
+  n_hashes_total:(## (off_bytes * 8))
+  data:((n_hashes_total * 34) * uint8) = BocHashes;

@@ -291,7 +291,7 @@ struct ValidationStats {
   tl_object_ptr<ton_api::validatorStats_validatedBlock> tl() const {
     return create_tl_object<ton_api::validatorStats_validatedBlock>(
         create_tl_block_id(block_id), collated_data_hash, validated_at, self.bits256_value(), valid, comment,
-        actual_bytes, actual_collated_data_bytes, total_time, actual_time, work_time.total.real, work_time.total.cpu,
+        actual_bytes, actual_collated_data_bytes, total_time, work_time.total.real, actual_time, work_time.total.cpu,
         time_stats, work_time.to_str(false), work_time.to_str(true), storage_stat_cache.tl(),
         parallel_accounts_validation, wait_validate_global_balance_time);
   }
@@ -312,6 +312,8 @@ using ValidateCandidateResult = td::Variant<CandidateAccept, CandidateReject>;
 class ValidatorManager : public ValidatorManagerInterface {
  public:
   virtual void init_last_masterchain_state(td::Ref<MasterchainState> state) {
+  }
+  virtual void update_registry_addresses(ValidatorRegistryAddresses addresses) {
   }
   virtual void set_block_state(BlockHandle handle, td::Ref<ShardState> state, vm::StoreCellHint hint,
                                td::Promise<td::Ref<ShardState>> promise) = 0;
@@ -379,7 +381,7 @@ class ValidatorManager : public ValidatorManagerInterface {
   virtual void on_block_accepted(BlockIdExt block_id) {
   }
 
-  virtual td::actor::Task<ReceivedBlock> send_get_block_request(BlockIdExt id, td::uint32 priority) {
+  virtual td::actor::Task<block::BlockDataWithHashes> send_get_block_request(BlockIdExt id, td::uint32 priority) {
     co_return td::Status::Error("not implemented");
   }
   virtual void send_get_zero_state_request(BlockIdExt id, td::uint32 priority,
@@ -394,9 +396,6 @@ class ValidatorManager : public ValidatorManagerInterface {
   virtual void send_get_next_key_blocks_request(BlockIdExt block_id, td::uint32 priority,
                                                 td::Promise<std::vector<BlockIdExt>> promise) = 0;
   virtual void send_block_finality_broadcast(BlockFinalityBroadcast finality, int mode) = 0;
-  virtual void send_get_out_msg_queue_proof_request(ShardIdFull dst_shard, std::vector<BlockIdExt> blocks,
-                                                    block::ImportedMsgQueueLimits limits,
-                                                    td::Promise<std::vector<td::Ref<OutMsgQueueProof>>> promise) = 0;
   virtual void send_download_archive_request(BlockSeqno mc_seqno, ShardIdFull shard_prefix, std::string tmp_dir,
                                              td::Timestamp timeout, td::Promise<std::string> promise) = 0;
 

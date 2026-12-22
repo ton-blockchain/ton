@@ -193,14 +193,14 @@ int VmState::call(Ref<Continuation> cont, int pass_args, int ret_args) {
       } else {
         new_stk = cont_data->stack;
       }
+      consume_stack_gas(new_stk->move_from_stack_result_size(*stack, copy));
       new_stk.write().move_from_stack(get_stack(), copy);
       if (skip > 0) {
         get_stack().pop_many(skip);
       }
-      consume_stack_gas(new_stk);
     } else if (copy >= 0) {
+      consume_stack_gas(stack->split_top_result_size(copy, skip));
       new_stk = get_stack().split_top(copy, skip);
-      consume_stack_gas(new_stk);
     } else {
       new_stk = std::move(stack);
       stack.clear();
@@ -220,8 +220,8 @@ int VmState::call(Ref<Continuation> cont, int pass_args, int ret_args) {
     // create new stack from the top `pass_args` elements of the current stack
     Ref<Stack> new_stk;
     if (pass_args >= 0) {
+      consume_stack_gas(stack->split_top_result_size(pass_args));
       new_stk = get_stack().split_top(pass_args);
-      consume_stack_gas(new_stk);
     } else {
       new_stk = std::move(stack);
     }
@@ -283,13 +283,13 @@ Ref<Continuation> VmState::adjust_jump_cont(Ref<Continuation> cont, int pass_arg
       } else {
         new_stk = cont_data->stack;
       }
+      consume_stack_gas(new_stk->move_from_stack_result_size(*stack, copy));
       new_stk.write().move_from_stack(get_stack(), copy);
-      consume_stack_gas(new_stk);
       set_stack(std::move(new_stk));
     } else {
       if (copy >= 0 && copy < stack->depth()) {
-        get_stack().drop_bottom(stack->depth() - copy);
         consume_stack_gas(copy);
+        get_stack().drop_bottom(stack->depth() - copy);
       }
     }
     return cont;
@@ -300,8 +300,8 @@ Ref<Continuation> VmState::adjust_jump_cont(Ref<Continuation> cont, int pass_arg
       if (pass_args > depth) {
         throw VmError{Excno::stk_und, "stack underflow while jumping to a continuation: not enough arguments on stack"};
       } else if (pass_args < depth) {
-        get_stack().drop_bottom(depth - pass_args);
         consume_stack_gas(pass_args);
+        get_stack().drop_bottom(depth - pass_args);
       }
     }
     return cont;
@@ -355,8 +355,8 @@ Ref<OrdCont> VmState::extract_cc(int save_cr, int stack_copy, int cc_args) {
     stack.clear();
   } else if (stack_copy > 0) {
     stack->check_underflow(stack_copy);
+    consume_stack_gas(stack->split_top_result_size(stack_copy));
     new_stk = get_stack().split_top(stack_copy);
-    consume_stack_gas(new_stk);
   } else {
     new_stk = Ref<Stack>{true};
   }
