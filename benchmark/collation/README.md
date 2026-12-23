@@ -92,6 +92,14 @@ The workflow measures collation and both validation modes in three rounds with
 fresh processes and alternating base and head order. Each process uses one
 scheduler thread, two warmups, and five measured iterations.
 
+The current suite uses GV18, decodes raw candidate BoCs during validation, and
+runs with the signature cache disabled. The report records the corpus global
+version and checks that both revisions use the same settings. Both revisions
+must accept the same corpus. A pre-GV18 revision can reject the GV18 corpus
+even though both use the v1 manifest schema. The check reports the rejection
+and leaves the affected deltas unavailable. Update a stale PR branch from its
+target branch to run the comparison.
+
 Open the workflow run from the PR check to see the comparison. Each timing is
 the median of the process medians. Peak RSS is the highest process resident
 memory across the rounds, including corpus loading and warmup. The size metric is

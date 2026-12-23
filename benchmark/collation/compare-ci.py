@@ -10,7 +10,7 @@ import re
 import statistics
 import subprocess
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -40,6 +40,7 @@ class Corpus:
     state_root: str
     gas: int
     transactions: int
+    global_version: int | None
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,10 @@ class Results:
     failures: list[str] = field(default_factory=list)
 
 
+class CorpusReadError(ValueError):
+    """The benchmark could not load the shared corpus."""
+
+
 def run(command: list[str | Path], log: Path) -> None:
     print(f"Running {log.name}", flush=True)
     with log.open("wb") as output:
@@ -68,9 +73,13 @@ def run(command: list[str | Path], log: Path) -> None:
     if result.returncode:
         error = f"{log.name} exited with status {result.returncode}"
         for record in records(log):
-            if record.get("status") == "failed" and "message" in record:
-                error += f" ({record['message'][:300]})"
-                break
+            if record.get("status") != "failed":
+                continue
+            if message := record.get("message"):
+                error += f" ({message[:300]})"
+            if record.get("phase") == "corpus" and record.get("direction") == "read":
+                raise CorpusReadError(error)
+            break
         raise ValueError(error)
 
 
@@ -83,17 +92,26 @@ def records(log: Path) -> Iterator[dict[str, str]]:
                 )
 
 
-def read_corpus(path: Path) -> Corpus:
+def benchmark_config(output: Iterable[dict[str, str]]) -> dict[str, str]:
+    configs = [row for row in output if row.get("phase") == "config" and row.get("status") == "ok"]
+    if len(configs) != 1:
+        raise ValueError("benchmark did not report exactly one configuration")
+    return configs[0]
+
+
+def read_corpus(path: Path, log: Path) -> Corpus:
     metadata = (path / "meta.json").read_bytes()
     manifest = json.loads(metadata)
     state_root = manifest["candidate"]["state_root_hash"]
     if not re.fullmatch(r"[0-9a-fA-F]{64}", state_root):
         raise ValueError("invalid successor state root in the corpus")
+    global_version = benchmark_config(records(log)).get("global_version")
     return Corpus(
         id=hashlib.sha256(metadata).hexdigest(),
         state_root=state_root,
         gas=int(manifest["expected"]["gas_used"]),
         transactions=int(manifest["expected"]["transactions"]),
+        global_version=int(global_version) if global_version is not None else None,
     )
 
 
@@ -143,6 +161,11 @@ def measure(
     args: argparse.Namespace,
 ) -> tuple[float, int]:
     rss_file = log.with_suffix(".rss-kib")
+    candidate_args = (
+        ["--candidate-input", "raw"]
+        if profile.mode == "validate" and corpus.global_version is not None
+        else []
+    )
     run(
         [
             "/usr/bin/time",
@@ -158,6 +181,7 @@ def measure(
             profile.mode,
             "--validation-input",
             profile.validation_input,
+            *candidate_args,
             "--verbose",
             "--threads",
             "1",
@@ -178,6 +202,15 @@ def measure(
     ]
     if corpus_ids != [corpus.id]:
         raise ValueError("benchmark did not confirm the shared corpus")
+    config = benchmark_config(output)
+    # Legacy binaries report neither a global version nor profile controls.
+    expected_gv = str(corpus.global_version) if corpus.global_version is not None else None
+    if config.get("global_version") != expected_gv:
+        raise CorpusReadError("benchmark reported a different global version for the shared corpus")
+    if expected_gv is not None and (
+        config.get("signature_cache") != "0" or config.get("candidate_input") != "raw"
+    ):
+        raise ValueError("comparison requires raw candidate input and a disabled signature cache")
     if not any(row.get("phase") == "done" and row.get("status") == "ok" for row in output):
         raise ValueError("benchmark did not report successful completion")
     samples = [
@@ -220,6 +253,7 @@ def compare(
 ) -> None:
     for workload_index, workload in enumerate(WORKLOADS):
         corpus_path = work / workload
+        corpus_log = logs / f"{workload}-corpus.log"
         try:
             run(
                 [
@@ -241,14 +275,15 @@ def compare(
                     "--iterations",
                     "1",
                 ],
-                logs / f"{workload}-corpus.log",
+                corpus_log,
             )
-            corpus = read_corpus(corpus_path)
+            corpus = read_corpus(corpus_path, corpus_log)
         except (OSError, ValueError, KeyError, TypeError) as error:
             results.failures.append(f"{workload} corpus: {error}")
             continue
         results.corpora[workload] = corpus
 
+        corpus_rejected: set[str] = set()
         for profile_index, profile in enumerate(PROFILES):
             for index in range(args.rounds):
                 order = (
@@ -257,6 +292,8 @@ def compare(
                     else REVISIONS[::-1]
                 )
                 for revision in order:
+                    if revision in corpus_rejected:
+                        continue
                     log = (
                         logs
                         / f"{workload}-{profile.mode}-{profile.validation_input}-{index + 1}-{revision}.log"
@@ -265,6 +302,13 @@ def compare(
                         median_ms, rss_kib = measure(
                             binaries[revision], corpus_path, corpus, profile, log, args
                         )
+                    except CorpusReadError as error:
+                        corpus_rejected.add(revision)
+                        results.failures.append(
+                            f"{workload} {revision}: shared corpus rejected. {error}. "
+                            "Both revisions must support the same corpus format and global version."
+                        )
+                        continue
                     except (OSError, ValueError, KeyError) as error:
                         results.failures.append(f"{log.name}: {error}")
                         continue
@@ -308,7 +352,14 @@ def render(results: Results, args: argparse.Namespace) -> str:
         ),
     ]
     for workload, corpus in results.corpora.items():
-        lines += ["", f"### {workload.capitalize()}", "", *table]
+        lines += ["", f"### {workload.capitalize()}", ""]
+        if corpus.global_version is not None:
+            lines += [
+                f"Corpus global version {corpus.global_version}. "
+                "The comparison requires raw candidate BoCs and a disabled signature cache.",
+                "",
+            ]
+        lines += table
         collation_pass: list[bool] = []
         for profile in PROFILES:
             samples = [
