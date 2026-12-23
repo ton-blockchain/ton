@@ -12,22 +12,32 @@
 
 with_artifacts=false
 scratch_new=false
+with_ccache=false
 
-while getopts 'af' flag; do
+while getopts 'afc' flag; do
   case "${flag}" in
     a) with_artifacts=true ;;
     f) scratch_new=true ;;
+    c) with_ccache=true ;;
     *) break
        ;;
   esac
 done
 
-export CCACHE_DISABLE=1
 ROOT_DIR=$(pwd)
 HOST_BUILD_DIR="$ROOT_DIR/build-wasm-host"
 WASM_BUILD_DIR="$ROOT_DIR/build-wasm"
 EMSCRIPTEN_3PP_DIR="$WASM_BUILD_DIR/3pp_emscripten"
 build_jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
+
+if [ "$with_ccache" = true ]; then
+  command -v ccache >/dev/null || { echo "ccache not installed"; exit 1; }
+  unset CCACHE_DISABLE
+  cache_root=${CCACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/ton-wasm-ccache}
+  export CCACHE_DIR="$cache_root/host"
+else
+  export CCACHE_DISABLE=1
+fi
 
 if [ "$scratch_new" = true ]; then
   rm -rf "$HOST_BUILD_DIR" "$WASM_BUILD_DIR" "$ROOT_DIR/emsdk" || exit 1
@@ -98,7 +108,16 @@ if [ ! -f "$SODIUM_DIR/.build-complete" ]; then
   cd "$ROOT_DIR" || exit 1
 fi
 
+wasm_launcher_args=()
+if [ "$with_ccache" = true ]; then
+  export CCACHE_DIR="$cache_root/emscripten"
+  export EM_COMPILER_WRAPPER=ccache
+  # Emscripten wraps its underlying Clang. Keep CMake from also wrapping emcc.
+  wasm_launcher_args=(-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=)
+fi
+
 emcmake cmake -S "$ROOT_DIR" -B "$WASM_BUILD_DIR" -G 'Unix Makefiles' \
+"${wasm_launcher_args[@]}" \
 -DUSE_EMSCRIPTEN=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_VERBOSE_MAKEFILE:BOOL=ON \
 -DTONLIB_ENABLE_JNI=OFF -DTON_HOST_BUILD_DIR="$HOST_BUILD_DIR" \
 -DZLIB_FOUND=1 \

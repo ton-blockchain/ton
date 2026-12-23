@@ -20,19 +20,14 @@ jobs:
     steps:
     - name: Check out repository
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      with:
-        submodules: 'recursive'
 
-    - name: Install system libraries
+    - name: Install clang-format 22
       run: |
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
+        . /etc/os-release
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
         sudo apt-get update
-        sudo apt-get install -y build-essential git cmake ninja-build libjemalloc-dev
-
-    - name: Install Clang 22
-      run: |
-        wget https://apt.llvm.org/llvm.sh
-        chmod +x llvm.sh
-        sudo ./llvm.sh 22 all
+        sudo apt-get install -y --no-install-recommends clang-format-22
 
     - name: Check spaces at EOL
       run: |
