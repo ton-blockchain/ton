@@ -155,10 +155,11 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
       delegation = ctx.delegation->clone();
     }
     auto candidate = td::make_ref<Candidate>(id, parent, ctx.leader.idx, std::move(block), std::move(signature),
-                                             std::move(delegation), std::move(boc_hashes));
+                                             std::move(delegation), std::move(boc_hashes), std::move(roots));
     if (!candidate->is_empty()) {
       state = state->apply(candidate);
     }
+    roots = std::move(candidate.unique_write().roots);  // Avoid caching cell graphs for self-collated candidates
     if (ctx.is_superseded()) {
       break;
     }
