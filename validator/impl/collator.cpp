@@ -6740,11 +6740,20 @@ void Collator::return_block_candidate() {
   finalize_stats();
   stats_.status = td::Status::OK();
   td::actor::send_closure(manager, &ValidatorManager::log_collate_query_stats, std::move(stats_));
+  // Disable UsageCell callbacks before the compressor can read the graph on another thread.
+  block_limits_->usage_tree = nullptr;
+  state_usage_tree_.reset();
+  neighbor_proof_builders_.clear();
+  for (auto& entry : account_storage_dicts_) {
+    entry.second.mpb.clear();
+  }
   main_promise.set_value(GeneratedCandidate{
       .candidate = block_candidate->clone(),
       .collated_at_monotonic = td::Timestamp::now().at(),
       .processed_external_messages = processed_external_messages_,
       .boc_hashes = block_boc_hashes_.clone(),
+      .roots = td::make_ref<CandidateRoots>(block_candidate->id.file_hash, block_candidate->collated_file_hash,
+                                            std::move(new_block), std::move(collated_roots_)),
   });
   busy_ = false;
   stop();

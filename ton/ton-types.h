@@ -22,14 +22,12 @@
 #include <cinttypes>
 
 #include "crypto/common/bitstring.h"
-#include "td/utils/PersistentTreap.h"
 #include "td/utils/Slice.h"
 #include "td/utils/UInt.h"
 #include "td/utils/Variant.h"
 #include "td/utils/bits.h"
 #include "td/utils/buffer.h"
 #include "td/utils/misc.h"
-#include "td/utils/optional.h"
 
 namespace ton {
 
@@ -431,24 +429,6 @@ struct BlockCandidate {
 
   BlockCandidate clone() const {
     return BlockCandidate{pubkey, id, collated_file_hash, data.clone(), collated_data.clone()};
-  }
-};
-
-struct GeneratedCandidate {
-  BlockCandidate candidate;
-  // Monotonic completion time captured by the collator.
-  // Zero means an older or synthetic producer did not provide the timestamp.
-  double collated_at_monotonic = 0.0;
-  td::PersistentTreap<td::Bits256, td::Unit> processed_external_messages = {};
-  td::optional<td::BufferSlice> boc_hashes = {};
-
-  GeneratedCandidate clone() const {
-    return GeneratedCandidate{
-        .candidate = candidate.clone(),
-        .collated_at_monotonic = collated_at_monotonic,
-        .processed_external_messages = processed_external_messages,
-        .boc_hashes = boc_hashes.clone(),
-    };
   }
 };
 

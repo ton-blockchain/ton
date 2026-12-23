@@ -1009,7 +1009,7 @@ td::Status verify_transfer_outcome(const ton::BlockCandidate& candidate, const F
 td::actor::Task<CollateOutcome> collate_once(td::actor::ActorId<InMemoryManager> manager, const Fixture& fixture,
                                              const Config& config) {
   auto stats_task = td::actor::ask(manager, &InMemoryManager::wait_collation_stats);
-  auto [candidate_task, candidate_promise] = td::actor::StartedTask<ton::GeneratedCandidate>::make_bridge();
+  auto [candidate_task, candidate_promise] = td::actor::StartedTask<ton::validator::GeneratedCandidate>::make_bridge();
   auto params = make_collate_params(fixture, config);
   td::Timer wall;
   ton::validator::run_collate_query(std::move(params), manager, {}, std::move(candidate_promise));
@@ -1059,7 +1059,7 @@ td::actor::Task<MasterchainBootstrapOutcome> bootstrap_masterchain_once(td::acto
     co_return params_result.move_as_error();
   }
   auto collation_stats_task = td::actor::ask(manager, &InMemoryManager::wait_collation_stats);
-  auto [candidate_task, candidate_promise] = td::actor::StartedTask<ton::GeneratedCandidate>::make_bridge();
+  auto [candidate_task, candidate_promise] = td::actor::StartedTask<ton::validator::GeneratedCandidate>::make_bridge();
   td::Timer wall;
   ton::validator::run_collate_query(params_result.move_as_ok(), manager, {}, std::move(candidate_promise));
   auto candidate = (co_await std::move(candidate_task)).candidate;

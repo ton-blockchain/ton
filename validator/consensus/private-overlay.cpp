@@ -161,7 +161,7 @@ class PrivateOverlayImpl : public td::actor::SpawnsWith<Bus>, public td::actor::
       // extra = create_serialize_tl_object<tl::broadcastExtra>(0, event->candidate->id.slot, nullptr);
       extra = create_serialize_tl_object<tl::broadcastExtraLegacy>(event->candidate->id.slot);
     }
-    auto payload = event->candidate->serialize_for_broadcast();
+    auto payload = event->candidate->serialize_for_broadcast(event->roots);
     if (!event->candidate->is_empty()) {
       const auto& block = std::get<BlockCandidate>(event->candidate->block);
       LOG(WARNING) << "Broadcast send type=candidate block_id=" << event->candidate->block_id()
