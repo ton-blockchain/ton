@@ -1050,7 +1050,15 @@ td::Result<Ref<vm::DataCell>> Collator::generate_virtual_update() {
   for (auto& worker : virtual_shards_->workers) {
     trees.push_back(worker->state_usage_tree_.get());
   }
-  return vm::CompactMerkleUpdate::generate(prev_state_root_, state_root, trees);
+  // We merge worker reads into the proof later, so use the pure root to avoid recording them again in the parent
+  TRY_RESULT(update, vm::CompactMerkleUpdate::generate(prev_state_root_pure_, state_root, trees));
+  if (full_collated_data_) {
+    // TODO: Remove this pass if we can guarantee that the combined reads cover every marked path
+    for (auto* tree : trees) {
+      TRY_STATUS(tree->load_marked_paths());
+    }
+  }
+  return update;
 }
 
 void Collator::collect_virtual_proofs(std::vector<Ref<vm::Cell>>& storage_roots) {

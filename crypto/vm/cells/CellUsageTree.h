@@ -21,6 +21,7 @@
 #include <functional>
 
 #include "td/utils/Span.h"
+#include "td/utils/Status.h"
 #include "td/utils/int_types.h"
 #include "td/utils/logging.h"
 #include "vm/cells/CellTraits.h"
@@ -69,6 +70,7 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
   NodeId root_id() const;
   bool is_loaded(NodeId node_id) const;
   bool has_mark(NodeId node_id) const;
+  td::Status load_marked_paths();
   void set_mark(NodeId node_id, bool mark = true);
   void mark_path(NodeId node_id);
   void add_path_to_proof_stat(NodeId node_id, MerkleUpdateLeftStat& stat);

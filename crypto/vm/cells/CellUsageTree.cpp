@@ -102,6 +102,17 @@ bool CellUsageTree::has_mark(NodeId node_id) const {
   return nodes_[node_id].has_mark;
 }
 
+td::Status CellUsageTree::load_marked_paths() {
+  for (NodeId i = root_id(); i < nodes_.size(); ++i) {
+    if (nodes_[i].has_mark && nodes_[i].call_load_callback) {
+      auto cell = nodes_[i].cell;
+      TRY_RESULT(loaded, cell->load_cell());
+      on_load(i, loaded);
+    }
+  }
+  return td::Status::OK();
+}
+
 void CellUsageTree::set_mark(NodeId node_id, bool mark) {
   if (node_id == 0) {
     return;
