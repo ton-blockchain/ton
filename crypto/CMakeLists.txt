@@ -508,7 +508,15 @@ if (NOT CMAKE_CROSSCOMPILING OR USE_EMSCRIPTEN)
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
       COMMAND fift -I${ARG_LIB_DIR} -s asm-to-cpp.fif ${ARG_DEST_FIF} ${ARG_DEST_CPP} ${ARG_NAME}
       MAIN_DEPENDENCY ${ARG_SOURCE}
-      DEPENDS fift ${ARG_DEST_FIF} smartcont/asm-to-cpp.fif fift/lib/Asm.fif
+      # Fift preloads Fift.fif and TonUtil.fif includes Lists.fif.
+      DEPENDS
+        fift
+        ${ARG_DEST_FIF}
+        smartcont/asm-to-cpp.fif
+        fift/lib/Fift.fif
+        fift/lib/TonUtil.fif
+        fift/lib/Lists.fif
+        fift/lib/Asm.fif
       OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_DEST_CPP}
     )
     add_custom_target(gen_fif_${ID} DEPENDS ${ARG_DEST_FIF} ${ARG_DEST_CPP})
