@@ -36,9 +36,15 @@ cmake_args=(
   -DTON_WERROR_BUILD=OFF
   ..
 )
+cached_compilers() {
+  if [[ -f CMakeCache.txt ]]; then
+    grep -E '^CMAKE_(C|CXX)_COMPILER:' CMakeCache.txt
+  fi
+}
+previous_compilers=$(cached_compilers)
 cmake "${cmake_args[@]}" || exit 1
-# CMake may discard the configure arguments when switching a cached compiler.
-if ! grep -qx 'CMAKE_BUILD_TYPE:STRING=Release' CMakeCache.txt; then
+# CMake resets other cache options when changing a configured compiler.
+if [[ -n "$previous_compilers" && "$previous_compilers" != "$(cached_compilers)" ]]; then
   cmake "${cmake_args[@]}" || exit 1
 fi
 
