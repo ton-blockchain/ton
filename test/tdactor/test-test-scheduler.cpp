@@ -142,27 +142,28 @@ TEST(TestScheduler, SendClosure) {
   });
 }
 
-TEST(TestScheduler, AskReadiness) {
+TEST(TestScheduler, AskDispatch) {
   struct Worker : Actor {
-    Task<int> increment(int value) {
-      co_return value + 1;
+    Task<int> double_value(int value) {
+      co_return value * 2;
     }
   };
 
   TestScheduler ts;
   ts.run([&]() -> Task<Unit> {
-    // The test scheduler's control coroutine has a poll-enabled context.
+    // Match the control coroutine's poll context so the idle worker can run inline.
     auto worker = create_actor<Worker>(ActorOptions().with_name("worker").with_poll());
     co_await ts.wait_sync_work();
 
-    auto delayed = ask(worker, &Worker::increment, 4);
-    EXPECT(!delayed.await_ready());
-    EXPECT_EQ((co_await std::move(delayed).wrap()).move_as_ok(), 5);
-
-    co_await ts.wait_sync_work();
-    auto immediate = ask_immediate(worker, &Worker::increment, 4);
+    auto immediate = ask_immediate(worker, &Worker::double_value, 8);
     EXPECT(immediate.await_ready());
-    EXPECT_EQ((co_await std::move(immediate).wrap()).move_as_ok(), 5);
+    auto immediate_result = co_await std::move(immediate).wrap();
+    EXPECT_EQ(immediate_result.ok(), 16);
+
+    auto delayed = ask(worker, &Worker::double_value, 8);
+    EXPECT(!delayed.await_ready());
+    auto delayed_result = co_await std::move(delayed).wrap();
+    EXPECT_EQ(delayed_result.ok(), 16);
     co_return {};
   });
 }
