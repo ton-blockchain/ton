@@ -111,10 +111,6 @@ class NewCellStorageStat {
   void add_cell_and_proof(Ref<Cell> cell, CellUsageTree* usage_tree);
   Stat tentative_add_cell(Ref<Cell> cell) const;
   Stat tentative_add_proof(Ref<Cell> cell, CellUsageTree* usage_tree) const;
-  // These trees must describe the same old state and outlive this estimator.
-  void set_additional_usage_trees(std::vector<CellUsageTree*> trees) {
-    additional_usage_trees_ = std::move(trees);
-  }
   void set_zero() {
     seen_.clear();
     proof_seen_.clear();
@@ -127,7 +123,6 @@ class NewCellStorageStat {
 
  private:
   CellUsageTree* usage_tree_ = nullptr;
-  std::vector<CellUsageTree*> additional_usage_trees_;
   td::HashSet<Cell::Hash> seen_;
   Stat stat_;
   td::HashSet<std::pair<Cell::Hash, unsigned>> proof_seen_;  // hash, merkle_depth
@@ -262,6 +257,7 @@ class CompactMerkleUpdateRightStat {
   explicit CompactMerkleUpdateRightStat(CellUsageTree* usage_tree) : usage_tree_(usage_tree) {
   }
 
+  // These trees must describe the same old state and outlive this estimator.
   void set_additional_usage_trees(std::vector<CellUsageTree*> trees) {
     additional_usage_trees_ = std::move(trees);
   }

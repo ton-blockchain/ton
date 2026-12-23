@@ -113,6 +113,7 @@ class CollatorBase {
       LogicalTime after_lt, CollationStats* stats = nullptr);
   td::Status commit_transaction(block::transaction::Transaction& trans, block::Account& acc, bool with_gas = true);
   td::Status combine_account_transactions();
+  bool prepare_account_proof();
   void on_cell_loaded(const vm::LoadedCell& cell, bool& repeat_callback);
   void set_current_tx_storage_dict(const block::Account& account);
   td::Status init_account_storage_dict(block::Account& account);
@@ -438,7 +439,7 @@ class Collator final : public td::actor::Actor, private CollatorBase {
   int creator_count_outdated(td::ConstBitPtr key, vm::CellSlice& cs);
   bool update_block_creator_stats();
   bool create_mc_state_extra();
-  td::actor::Task<bool> create_shard_state();
+  bool create_shard_state();
   td::Result<Ref<vm::Cell>> get_config_data_from_smc(const ton::StdSmcAddress& cfg_addr);
   bool try_fetch_new_config(const ton::StdSmcAddress& cfg_addr, Ref<vm::Cell>& new_config);
   bool update_processed_upto();
@@ -492,7 +493,7 @@ class Collator final : public td::actor::Actor, private CollatorBase {
                                                                                           bool external,
                                                                                           LogicalTime after_lt);
   td::actor::Task<> finalize_virtual_accounts();
-  td::actor::Task<Ref<vm::Cell>> generate_virtual_update();
+  td::Result<Ref<vm::DataCell>> generate_virtual_update();
   void collect_virtual_proofs(std::vector<Ref<vm::Cell>>& storage_roots);
 };
 

@@ -20,9 +20,7 @@
 #include <iomanip>
 #include <iostream>
 
-#include "cells/CellUsageTree.h"
 #include "cells/MerkleUpdate.h"
-#include "td/utils/ScopeGuard.h"
 #include "td/utils/Slice-decl.h"
 #include "td/utils/bits.h"
 #include "td/utils/crypto.h"
@@ -1237,16 +1235,6 @@ void NewCellStorageStat::add_proof(Ref<Cell> cell, CellUsageTree* usage_tree,
   CHECK(usage_tree);
   usage_tree_ = usage_tree;
   merkle_update_left_stat_ = merkle_update_left_stat;
-  usage_tree->set_ignore_loads(true);
-  for (auto* tree : additional_usage_trees_) {
-    tree->set_ignore_loads(true);
-  }
-  SCOPE_EXIT {
-    usage_tree->set_ignore_loads(false);
-    for (auto* tree : additional_usage_trees_) {
-      tree->set_ignore_loads(false);
-    }
-  };
   unsigned level = cell->get_level();
   dfs(std::move(cell), level, false, true, merkle_update_left_stat_ != nullptr);
 }
@@ -1271,22 +1259,12 @@ NewCellStorageStat::Stat NewCellStorageStat::tentative_add_cell(Ref<Cell> cell) 
 NewCellStorageStat::Stat NewCellStorageStat::tentative_add_proof(Ref<Cell> cell, CellUsageTree* usage_tree) const {
   NewCellStorageStat stat;
   stat.parent_ = this;
-  stat.additional_usage_trees_ = additional_usage_trees_;
   stat.add_proof(std::move(cell), usage_tree);
   return stat.get_proof_stat();
 }
 
 void NewCellStorageStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool need_stat, bool need_proof_stat,
                              bool need_left_mu_stat) {
-  auto tree_node = cell->get_tree_node();
-  CellUsageTree* tree = nullptr;
-  if (need_proof_stat || need_left_mu_stat) {
-    if (tree_node.is_from_tree(usage_tree_)) {
-      tree = usage_tree_;
-    } else {
-      tree = tree_node.find_from_trees(additional_usage_trees_);
-    }
-  }
   if (need_stat) {
     stat_.internal_refs++;
     if ((parent_ && parent_->seen_.count(cell->get_hash()) != 0) || !seen_.insert(cell->get_hash()).second) {
@@ -1297,7 +1275,8 @@ void NewCellStorageStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool need_st
   }
 
   if (need_proof_stat) {
-    if (tree) {
+    auto tree_node = cell->get_tree_node();
+    if (!tree_node.empty() && tree_node.is_from_tree(usage_tree_)) {
       proof_stat_.external_refs++;
       need_proof_stat = false;
     } else {
@@ -1311,7 +1290,8 @@ void NewCellStorageStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool need_st
     }
   }
   if (need_left_mu_stat) {
-    if (tree) {
+    auto tree_node = cell->get_tree_node();
+    if (!tree_node.empty() && tree_node.is_from_tree(usage_tree_)) {
       if (merkle_update_left_stat_) {
         bool add = true;
         if (cell->is_loaded()) {
@@ -1323,7 +1303,7 @@ void NewCellStorageStat::dfs(Ref<Cell> cell, unsigned merkle_depth, bool need_st
           }
         }
         if (add) {
-          tree->add_path_to_proof_stat(tree_node.node_id(), *merkle_update_left_stat_);
+          usage_tree_->add_path_to_proof_stat(tree_node.node_id(), *merkle_update_left_stat_);
         }
       }
       need_left_mu_stat = false;

@@ -2571,7 +2571,7 @@ td::actor::Task<> Collator::do_collate_inner() {
     }
     // C. serialize ShardState
     LOG(DEBUG) << "serialize ShardState";
-    if (!(co_await create_shard_state())) {
+    if (!create_shard_state()) {
       co_return td::Status::Error("cannot create new ShardState");
     }
   }
@@ -5757,7 +5757,7 @@ void CollatorBase::update_account_storage_dict_info(const block::transaction::Tr
  *
  * @returns True if the shard state and Merkle update were successfully created, false otherwise.
  */
-td::actor::Task<bool> Collator::create_shard_state() {
+bool Collator::create_shard_state() {
   Ref<vm::Cell> msg_q_info;
   vm::CellBuilder cb, cb2;
   if (!(cb.store_long_bool(0x9023afe2, 32)          // shard_state#9023afe2
@@ -5786,7 +5786,7 @@ td::actor::Task<bool> Collator::create_shard_state() {
         && cb.store_ref_bool(cb2.finalize())         // ]
         && cb.store_maybe_ref(mc_state_extra_)       // custom:(Maybe ^McStateExtra)
         && cb.finalize_to(state_root))) {
-    co_return fatal_error("cannot create new ShardState");
+    return fatal_error("cannot create new ShardState");
   }
   LOG(DEBUG) << "min_ref_mc_seqno is " << min_ref_mc_seqno_;
   if (verbosity > 2) {
@@ -5799,14 +5799,14 @@ td::actor::Task<bool> Collator::create_shard_state() {
   LOG(INFO) << "creating Merkle update for the ShardState";
   td::Result<Ref<vm::Cell>> r_state_update;
   if (virtual_shards_) {
-    r_state_update = co_await generate_virtual_update().wrap();
+    r_state_update = generate_virtual_update();
   } else if (compact_merkle_update_) {
     r_state_update = vm::CompactMerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
   } else {
     r_state_update = vm::MerkleUpdate::generate(prev_state_root_, state_root, state_usage_tree_.get());
   }
   if (r_state_update.is_error()) {
-    co_return fatal_error(r_state_update.move_as_error_prefix("cannot create Merkle update for ShardState: "));
+    return fatal_error(r_state_update.move_as_error_prefix("cannot create Merkle update for ShardState: "));
   }
   state_update = r_state_update.move_as_ok();
   if (verbosity > 2) {
@@ -5818,12 +5818,10 @@ td::actor::Task<bool> Collator::create_shard_state() {
   }
   if (!virtual_shards_) {
     LOG(INFO) << "updating block profile statistics";
-    if (!block_limit_status_->add_proof(state_root)) {
-      co_return fatal_error("cannot estimate size of ShardState proof");
-    }
+    FAIL_UNLESS(block_limit_status_->add_proof(state_root));
   }
   LOG(INFO) << "new ShardState and corresponding Merkle update created";
-  co_return true;
+  return true;
 }
 
 /**
@@ -6196,20 +6194,23 @@ Ref<vm::Cell> Collator::collate_shard_block_descr_set() {
   return cell;
 }
 
+bool CollatorBase::prepare_account_proof() {
+  return old_account_dict->scan_diff(
+      *account_dict, [](td::ConstBitPtr, int, Ref<vm::CellSlice>, Ref<vm::CellSlice>) { return true; },
+      vm::DictionaryFixed::check_new_aug);
+}
+
 /**
  * Visits certain cells in state to add them to the proof
  *
  * @returns True on success, False if error occurred
  */
 bool Collator::prepare_proofs() {
-  // Virtual shards prepare account proofs while generating the state update.
-  auto res = virtual_shards_ ||
-             old_account_dict->scan_diff(
-                 *account_dict, [](td::ConstBitPtr, int, Ref<vm::CellSlice>, Ref<vm::CellSlice>) { return true; }, 2);
-  if (!res) {
+  // Virtual shards already visited the changed accounts during finalization.
+  if (!virtual_shards_ && !prepare_account_proof()) {
     return false;
   }
-  res = old_out_msg_queue_->scan_diff(
+  auto res = old_out_msg_queue_->scan_diff(
       *out_msg_queue_,
       [this](td::ConstBitPtr key, int key_len, Ref<vm::CellSlice> old_value, Ref<vm::CellSlice> new_value) {
         old_value = old_out_msg_queue_->extract_value(std::move(old_value));
