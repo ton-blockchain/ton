@@ -67,7 +67,6 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
           td::actor::ask(bus.manager, &ManagerFacade::collate_block, std::move(params), ctx.cancellation_token);
       bus_handle.publish<TraceEvent>(std::move(collate_started));
     }
-    co_await td::actor::coro_sleep(slot_start);
 
     std::optional<GeneratedCandidate> generated_candidate;
     std::optional<td::uint32> attempted_collation_target;
@@ -75,6 +74,9 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
       attempted_collation_target = block_generation_target_slot;
       auto r_candidate =
           co_await td::actor::await_with_timeout(block_generation.get(), slot_start + ctx.target_rate).wrap();
+      if (r_candidate.is_error() && !slot_start.is_in_past()) {
+        co_await td::actor::coro_sleep(slot_start);
+      }
       // The first block in the session cannot be empty
       bool allow_empty = !is_first_block && ctx.allow_empty_on_generation_failure();
       if (r_candidate.is_error() && !allow_empty) {
@@ -104,6 +106,7 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
         block_generation_active = false;
       }
     } else {
+      co_await td::actor::coro_sleep(slot_start);
       generated_candidate = std::nullopt;
       LOG(WARNING) << "Generating an empty block for slot " << slot << ": new_seqno=" << state->next_seqno();
     }
