@@ -59,6 +59,7 @@ struct OurLeaderWindowUpcoming {
 
 struct CandidateGenerated {
   CandidateRef candidate;
+  CandidateRootsRef roots = {};
 
   std::string contents_to_string() const;
 };

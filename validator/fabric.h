@@ -22,12 +22,34 @@
 #include "interfaces/validator-manager.h"
 #include "td/actor/coro_utils.h"
 #include "td/utils/CancellationToken.h"
+#include "td/utils/PersistentTreap.h"
+#include "td/utils/optional.h"
 
 #include "candidate-roots.h"
 #include "validator.h"
 namespace ton {
 
 namespace validator {
+
+struct GeneratedCandidate {
+  BlockCandidate candidate;
+  // Monotonic completion time captured by the collator.
+  // Zero means an older or synthetic producer did not provide the timestamp.
+  double collated_at_monotonic = 0.0;
+  td::PersistentTreap<td::Bits256, td::Unit> processed_external_messages = {};
+  td::optional<td::BufferSlice> boc_hashes = {};
+  CandidateRootsRef roots = {};
+
+  GeneratedCandidate clone() const {
+    return GeneratedCandidate{
+        .candidate = candidate.clone(),
+        .collated_at_monotonic = collated_at_monotonic,
+        .processed_external_messages = processed_external_messages,
+        .boc_hashes = boc_hashes.clone(),
+        .roots = roots,
+    };
+  }
+};
 
 struct CollateParams {
   ShardIdFull shard;
