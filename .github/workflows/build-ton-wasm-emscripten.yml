@@ -16,6 +16,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    env:
+      CCACHE_MAXSIZE: 500M
 
     steps:
     - name: Check out repository
@@ -26,8 +28,7 @@ jobs:
     - name: Install system libraries
       run: |
         sudo apt-get update
-        sudo apt-get install -y build-essential git cmake ninja-build libjemalloc-dev
-        mkdir -p 3pp_emscripten
+        sudo apt-get install -y build-essential git cmake ninja-build libjemalloc-dev ccache
 
     - name: Install clang-22
       run: |
@@ -39,16 +40,36 @@ jobs:
       id: cache-3pp-emscripten
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: 3pp_emscripten
+        path: build-wasm/3pp_emscripten
         key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-3pp_em-${{ hashFiles('**/assembly/wasm/fift-func-wasm-build-ubuntu.sh') }}
 
+    - name: Restore compiler caches
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/ton-wasm-ccache
+        key: ubuntu-22.04-${{ runner.arch }}-wasm-ccache-${{ hashFiles('assembly/wasm/fift-func-wasm-build-ubuntu.sh') }}-${{ github.sha }}
+        restore-keys: ubuntu-22.04-${{ runner.arch }}-wasm-ccache-${{ hashFiles('assembly/wasm/fift-func-wasm-build-ubuntu.sh') }}-
+
     - name: Build TON WASM artifacts
+      env:
+        CCACHE_DIR: ${{ runner.temp }}/ton-wasm-ccache
+        CCACHE_COMPILERCHECK: content
       run: |
+        for compiler in host emscripten; do
+          CCACHE_DIR="$CCACHE_DIR/$compiler" ccache --zero-stats
+        done
         git submodule sync --recursive
         git submodule update
         cp assembly/wasm/fift-func-wasm-build-ubuntu.sh .
         chmod +x fift-func-wasm-build-ubuntu.sh
-        ./fift-func-wasm-build-ubuntu.sh -a
+        ./fift-func-wasm-build-ubuntu.sh -a -c
+
+    - name: Print compiler cache statistics
+      run: |
+        for compiler in host emscripten; do
+          echo "$compiler"
+          CCACHE_DIR="$RUNNER_TEMP/ton-wasm-ccache/$compiler" ccache --show-stats
+        done
 
     - name: Upload artifacts
       uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7

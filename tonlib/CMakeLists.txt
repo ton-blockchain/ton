@@ -165,7 +165,7 @@ install(TARGETS tdnet keys crc32c tdactor adnllite tl_api tl-utils tl_lite_api t
   INCLUDES DESTINATION include
 )
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/tonlib/Client.h DESTINATION include/tonlib/)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../tl/generate/auto/tl/tonlib_api.h DESTINATION include/auto/tl/)
+install(FILES "${TL_GENERATED_DIR}/auto/tl/tonlib_api.h" DESTINATION include/auto/tl/)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../tl/tl/TlObject.h DESTINATION include/tl/)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../tdutils/td/utils/int_types.h DESTINATION include/td/utils/)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../tdutils/td/utils/Slice-decl.h DESTINATION include/td/utils/)

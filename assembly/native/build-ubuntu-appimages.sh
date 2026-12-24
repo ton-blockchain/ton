@@ -1,4 +1,4 @@
-#/bin/bash
+#!/bin/bash
 
 with_tests=false
 with_artifacts=false
@@ -23,27 +23,30 @@ else
   export CCACHE_DISABLE=1
 fi
 
-if [ ! -d "build" ]; then
-  mkdir build
-  cd build
-else
-  cd build || exit
-  rm -rf .ninja* CMakeCache.txt
+mkdir -p build && cd build || exit 1
+
+cmake_args=(
+  -GNinja
+  -DCMAKE_C_COMPILER=clang-22
+  -DCMAKE_CXX_COMPILER=clang++-22
+  -DCMAKE_BUILD_TYPE:STRING=Release
+  -DPORTABLE=ON
+  -DTON_USE_JEMALLOC=ON
+  -DTON_ARCH="${TON_ARCH:-native}"
+  -DTON_WERROR_BUILD=OFF
+  ..
+)
+cached_compilers() {
+  if [[ -f CMakeCache.txt ]]; then
+    grep -E '^CMAKE_(C|CXX)_COMPILER:' CMakeCache.txt
+  fi
+}
+previous_compilers=$(cached_compilers)
+cmake "${cmake_args[@]}" || exit 1
+# CMake resets other cache options when changing a configured compiler.
+if [[ -n "$previous_compilers" && "$previous_compilers" != "$(cached_compilers)" ]]; then
+  cmake "${cmake_args[@]}" || exit 1
 fi
-
-CMAKE_EXTRA_ARGS=()
-# Leave TON_ARCH unset to use the CMake default (native), independently of ccache.
-if [ -n "${TON_ARCH}" ]; then
-  CMAKE_EXTRA_ARGS+=("-DTON_ARCH=${TON_ARCH}")
-fi
-
-cmake -GNinja .. \
--DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
--DCMAKE_BUILD_TYPE=Release -DPORTABLE=1 -DTON_USE_JEMALLOC=ON \
-"${CMAKE_EXTRA_ARGS[@]}"
-
-
-test $? -eq 0 || { echo "Can't configure ton"; exit 1; }
 
 if [ "$with_tests" = true ]; then
 ninja fift func tolk tonlib tonlibjson tonlib-cli \
@@ -71,7 +74,7 @@ ldd ./crypto/fift || exit 1
 echo blockchain-explorer
 ldd ./blockchain-explorer/blockchain-explorer || exit 1
 echo libtonlibjson.so
-ldd ./tonlib/libtonlibjson.so.0.5 || exit 1
+ldd ./tonlib/libtonlibjson.so || exit 1
 echo libemulator.so
 ldd ./emulator/libemulator.so  || exit 1
 
@@ -80,7 +83,6 @@ cd ..
 if [ "$with_artifacts" = true ]; then
   rm -rf artifacts
   mkdir artifacts
-  mv build/tonlib/libtonlibjson.so.0.5 build/tonlib/libtonlibjson.so
   cp build/crypto/fift build/crypto/tlbc build/crypto/func build/tolk/tolk build/crypto/create-state build/blockchain-explorer/blockchain-explorer \
      build/validator-engine-console/validator-engine-console build/tonlib/tonlib-cli build/utils/proxy-liteserver \
      build/tonlib/libtonlibjson.so build/http/http-proxy \

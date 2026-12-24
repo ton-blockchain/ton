@@ -21,6 +21,8 @@ jobs:
   build:
 
     runs-on: windows-2022
+    env:
+      CCACHE_MAXSIZE: 1G
 
     steps:
       - name: Get Current OS version
@@ -43,8 +45,47 @@ jobs:
           path: third_libs
           key: ${{ runner.os }}-${{ runner.arch }}-windows-2022-3pp-${{ hashFiles('**/assembly/native/build-windows-2022.bat') }}
 
+      - name: Identify OpenSSL build inputs
+        id: openssl
+        shell: pwsh
+        run: |
+          $revision = git rev-parse --verify HEAD:third-party/openssl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The hosted image version identifies the installed MSVC toolset and Windows SDK.
+          if ($env:ImageVersion) {
+            "inputs=$env:ImageVersion-$revision" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Cache installed OpenSSL
+        if: steps.openssl.outputs.inputs != ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build/third-party/openssl
+          key: windows-2022-${{ runner.arch }}-openssl-${{ steps.openssl.outputs.inputs }}-${{ hashFiles('CMake/BuildOpenSSL.cmake', 'assembly/native/build-windows-2022.bat', 'assembly/native/build-windows-github-2022.bat') }}
+
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $package = 'ccache-4.14.4-windows-x86_64'
+          $archive = "$env:RUNNER_TEMP/$package.zip"
+          Invoke-WebRequest "https://github.com/ccache/ccache/releases/download/v4.14.4/$package.zip" -OutFile $archive -MaximumRetryCount 3
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e') {
+            throw 'ccache archive checksum mismatch'
+          }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP/$package" >> $env:GITHUB_PATH
+          "CCACHE_DIR=$env:RUNNER_TEMP/ton-ccache" >> $env:GITHUB_ENV
+
+      - name: Restore compiler cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: windows-2022-${{ runner.arch }}-clang-cl-release-ccache-${{ github.sha }}
+          restore-keys: windows-2022-${{ runner.arch }}-clang-cl-release-ccache-
+
       - name: Build TON
         run: |
+          ccache --zero-stats || exit /b 1
           git submodule sync --recursive
           git submodule update
           copy assembly\native\build-windows-github-2022.bat .
@@ -53,22 +94,13 @@ jobs:
           if errorlevel 1 exit /b %errorlevel%
 
       - name: Print ccache stats
-        run: |
-          where ccache >nul 2>nul
-          if errorlevel 1 (
-            echo ccache not found, skipping stats
-            exit /b 0
-          )
-          ccache -sp
-          if errorlevel 1 (
-            echo ccache stats failed, ignoring
-            exit /b 0
-          )
+        run: ccache --show-stats
 
-#      - name: Run Tests
-#        run: |
-#          cd build
-#          ctest -C Release --output-on-failure -E "test-bigint" --timeout 1800
+      - name: Run CTest smoke tests
+        working-directory: build
+        run: >-
+          ctest -C Release --output-on-failure --no-tests=error --timeout 120
+          -R "^(test-ed25519|test-boc-compression|plumtree-graph-sim(-simple)?-smoke)$"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7

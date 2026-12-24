@@ -1,4 +1,4 @@
-#/bin/bash
+#!/bin/bash
 
 with_tests=false
 with_artifacts=false
@@ -24,28 +24,40 @@ while getopts 'taco:' flag; do
   esac
 done
 
-if [ ! -d "build" ]; then
-  mkdir build
-  cd build
-else
-  cd build || exit
-  rm -rf .ninja* CMakeCache.txt
-fi
+mkdir -p build && cd build || exit 1
 
 export NONINTERACTIVE=1
 brew install ninja pkg-config automake libtool autoconf gnutls
 export PATH=/usr/local/opt/ccache/libexec:$PATH
 
+compiler_args=()
 if [ "$(uname)" = "Darwin" ]; then
   if [ "$MACOS_MAJOR" -ge 15 ]; then
     echo "macOS $MACOS_MAJOR detected -> using AppleClang (Xcode toolchain), NOT llvm@21"
-    export CC="$(xcrun --find clang)"
-    export CXX="$(xcrun --find clang++)"
+    CC=$(xcrun --find clang) || exit 1
+    CXX=$(xcrun --find clang++) || exit 1
   else
     echo "macOS $MACOS_MAJOR detected -> using Homebrew llvm@21"
-    brew install llvm@21
-    export CC="$(brew --prefix llvm@21)"/bin/clang
-    export CXX="$(brew --prefix llvm@21)"/bin/clang++
+    brew install llvm@21 || exit 1
+    llvm_prefix=$(brew --prefix llvm@21) || exit 1
+    CC="$llvm_prefix/bin/clang"
+    CXX="$llvm_prefix/bin/clang++"
+  fi
+  if [[ ! -x "$CC" || ! -x "$CXX" ]]; then
+    echo "Cannot use selected compilers: $CC and $CXX" >&2
+    exit 1
+  fi
+  export CC CXX
+  compiler_args=("-DCMAKE_C_COMPILER:FILEPATH=$CC" "-DCMAKE_CXX_COMPILER:FILEPATH=$CXX")
+
+  if [[ -f CMakeCache.txt ]]; then
+    cached_cc=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' CMakeCache.txt)
+    cached_cxx=$(sed -n 's/^CMAKE_CXX_COMPILER:[^=]*=//p' CMakeCache.txt)
+    if [[ "$cached_cc" != "$CC" || "$cached_cxx" != "$CXX" ]]; then
+      # Bundled libraries can reuse installed archives even after CMake's cache is reset.
+      rm -rf third-party CMakeFiles .ninja_deps .ninja_log || exit 1
+      rm -f CMakeCache.txt || exit 1
+    fi
   fi
 fi
 
@@ -59,8 +71,8 @@ else
   export CCACHE_DISABLE=1
 fi
 
-cmake -GNinja -DCMAKE_BUILD_TYPE=Release .. \
--DCMAKE_CXX_FLAGS="-nostdinc++ -isystem ${SDKROOT}/usr/include/c++/v1 -isystem ${SDKROOT}/usr/include" \
+cmake -GNinja "${compiler_args[@]}" -U PORTABLE -U CMAKE_OSX_DEPLOYMENT_TARGET -DCMAKE_BUILD_TYPE=Release .. \
+-DCMAKE_CXX_FLAGS="-nostdinc++ -isystem \"${SDKROOT}/usr/include/c++/v1\" -isystem \"${SDKROOT}/usr/include\"" \
 -DCMAKE_SYSROOT="$(xcrun --show-sdk-path)" \
 -DCMAKE_INSTALL_PREFIX="$(pwd)/install"
 

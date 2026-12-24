@@ -75,11 +75,11 @@ Usually, the response to your pull request will indicate which section it falls 
 Install additional system libraries
 ```bash
   sudo apt-get update
-  sudo apt-get install -y build-essential git cmake ninja-build
+  sudo apt-get install -y build-essential git cmake ninja-build libjemalloc-dev
 
   wget https://apt.llvm.org/llvm.sh
   chmod +x llvm.sh
-  sudo ./llvm.sh 21 clang
+  sudo ./llvm.sh 22 clang
 ```
 Compile TON binaries
 ```bash
@@ -131,23 +131,25 @@ As a result, you will get fully statically compiled TON windows binaries.
 Install additional system libraries on Ubuntu
 ```bash
   sudo apt-get update
-  sudo apt-get install -y build-essential git cmake ninja-build
+  sudo apt-get install -y build-essential git cmake ninja-build libjemalloc-dev
 
   wget https://apt.llvm.org/llvm.sh
   chmod +x llvm.sh
-  sudo ./llvm.sh 21 clang
+  sudo ./llvm.sh 22 clang
 ```
 Compile TON binaries with emscripten
 ```bash
-  cd assembly/wasm
-  chmod +x fift-func-wasm-build-ubuntu.sh
-  ./fift-func-wasm-build-ubuntu.sh
+  bash assembly/wasm/fift-func-wasm-build-ubuntu.sh
 ```
 
 ### TON portable binaries
 
 Linux portable binaries are wrapped into AppImages, at the same time MacOS portable binaries are statically linked executables.
 GitHub releases provide portable binaries for Linux x86-64, Linux arm64, and macOS arm64.
+
+To control the number of jobs used to build bundled OpenSSL with Make, set
+`CMAKE_BUILD_PARALLEL_LEVEL` in the environment or pass `-DTON_OPENSSL_JOBS=<jobs>`
+when configuring directly with CMake.
 
 ## Running tests
 
