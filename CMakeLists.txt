@@ -162,6 +162,14 @@ endif()
 
 # Ensure custom build modules (including OpenSSL/Sodium) are available early for QUIC/crypto checks.
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMake" ${CMAKE_MODULE_PATH})
+# Keep full dependency output for verbose builds and hosts without Python.
+if (CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$" AND NOT USE_EMSCRIPTEN AND NOT CMAKE_VERBOSE_MAKEFILE)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if (Python3_Interpreter_FOUND)
+    set(TON_RUN_DEPENDENCY "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/CMake/run_dependency.py"
+        "${CMAKE_BINARY_DIR}/dependency-logs")
+  endif()
+endif()
 include(BuildOpenSSL)
 include(BuildSodium)
 include(BuildLZ4)
@@ -201,6 +209,10 @@ if (TON_USE_ROCKSDB)
     # Preserve the parent compiler launchers, including when caching is disabled.
     # RocksDB otherwise replaces them with plain ccache.
     set(CCACHE_FOUND OFF)
+    if (CLANG AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+      # RocksDB's Windows prefetch macro can leave its index unused.
+      string(APPEND CMAKE_CXX_FLAGS " /clang:-Wno-unused-variable")
+    endif()
     add_subdirectory(third-party/rocksdb EXCLUDE_FROM_ALL)
     # Broken CMake in rocksdb alters properties it has no business changing.
     set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE)
@@ -319,6 +331,18 @@ if (USE_QUIC)
       set(HAVE_SSL_SET_QUIC_TLS_CBS TRUE CACHE BOOL "OpenSSL QUIC support" FORCE)
     endif()
     add_subdirectory(third-party/ngtcp2 EXCLUDE_FROM_ALL)
+    if (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+      # ngtcp2 sets its own -Wall, which clang-cl interprets as -Weverything.
+      foreach(target ngtcp2 ngtcp2_static ngtcp2_crypto_ossl ngtcp2_crypto_ossl_static)
+        if (TARGET ${target})
+          get_target_property(flags ${target} COMPILE_FLAGS)
+          if (flags)
+            string(REGEX REPLACE "(^| )-Wall( |$)" "\\1/clang:-Wall\\2" flags "${flags}")
+            set_property(TARGET ${target} PROPERTY COMPILE_FLAGS "${flags}")
+          endif()
+        endif()
+      endforeach()
+    endif()
     set(NGTCP2_ROOT ${CMAKE_SOURCE_DIR}/third-party/ngtcp2)
   endfunction()
   ngtcp2_scope()

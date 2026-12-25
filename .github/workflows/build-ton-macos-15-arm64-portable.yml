@@ -55,6 +55,14 @@ jobs:
           chmod +x build-macos-portable.sh
           ./build-macos-portable.sh -t -a -c -o 15.0
 
+      - name: Upload failed dependency logs
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: dependency-logs-macos-portable
+          path: build/dependency-logs/*.log
+          if-no-files-found: ignore
+
       - name: Print ccache stats after TON build
         if: ${{ always() }}
         run: |

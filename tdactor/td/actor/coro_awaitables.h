@@ -85,10 +85,10 @@ struct TaskUnwrapAwaiter {
   using Res = decltype(std::declval<A&>().await_resume());
   using Ok = decltype(std::declval<Res&&>().move_as_ok());
 
-  [[no_unique_address]] A aw;
+  TD_CORO_NO_UNIQUE_ADDRESS A aw;
 
   using Cache = std::conditional_t<has_peek<Aw>, td::Unit, std::optional<Ok>>;
-  [[no_unique_address]] Cache ok_;
+  TD_CORO_NO_UNIQUE_ADDRESS Cache ok_;
 
   bool await_ready() noexcept {
     // If aw.await_ready() is true and not error, we may continue execution right away
@@ -148,7 +148,7 @@ struct TaskWrapAwaiter {
   using A = std::remove_cvref_t<Aw>;
   using Res = decltype(std::declval<A&>().await_resume());
 
-  [[no_unique_address]] A aw;
+  TD_CORO_NO_UNIQUE_ADDRESS A aw;
 
   bool await_ready() noexcept {
     return aw.await_ready();
@@ -184,11 +184,11 @@ struct TaskTraceAwaiter {
   using Res = decltype(std::declval<A&>().await_resume());
   using Ok = decltype(std::declval<Res&&>().move_as_ok());
 
-  [[no_unique_address]] A aw;
+  TD_CORO_NO_UNIQUE_ADDRESS A aw;
   std::string trace;
 
   using Cache = std::conditional_t<has_peek<Aw>, td::Unit, std::optional<Ok>>;
-  [[no_unique_address]] Cache ok_;
+  TD_CORO_NO_UNIQUE_ADDRESS Cache ok_;
 
   bool await_ready() noexcept {
     if constexpr (has_peek<Aw>) {

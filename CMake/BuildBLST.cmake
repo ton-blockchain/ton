@@ -71,7 +71,7 @@ if (NOT BLST_LIB)
     if (MINGW)
       add_custom_command(
         WORKING_DIRECTORY ${BLST_BINARY_DIR}
-        COMMAND ${BLST_BUILD_SHELL} -lc "${BLST_BUILD_COMMAND}"
+        COMMAND ${TON_RUN_DEPENDENCY} ${BLST_BUILD_SHELL} -lc "${BLST_BUILD_COMMAND}"
         COMMENT "Build blst"
         DEPENDS ${BLST_SOURCES}
         OUTPUT ${BLST_LIB}
@@ -79,7 +79,7 @@ if (NOT BLST_LIB)
     else()
       add_custom_command(
         WORKING_DIRECTORY ${BLST_BINARY_DIR}
-        COMMAND ${BLST_BUILD_COMMAND}
+        COMMAND ${TON_RUN_DEPENDENCY} ${BLST_BUILD_COMMAND}
         COMMENT "Build blst"
         DEPENDS ${BLST_SOURCES}
         OUTPUT ${BLST_LIB}
