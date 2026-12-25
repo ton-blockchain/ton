@@ -123,11 +123,12 @@ static td::Result<openssl_ptr<X509, &X509_free>> make_self_signed_rpk_cert(EVP_P
   OPENSSL_CHECK_PTR(X509_gmtime_adj(X509_getm_notAfter(cert.get()), 60L * 60 * 24 * 365 * 20),
                     "Failed to set notAfter");
   OPENSSL_CHECK_OK(X509_set_pubkey(cert.get(), key), "Failed to set public key");
-  X509_NAME* name = X509_get_subject_name(cert.get());
-  OPENSSL_CHECK_OK(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+  OPENSSL_MAKE_PTR(name, X509_NAME_new(), X509_NAME_free, "Failed to allocate X509 name");
+  OPENSSL_CHECK_OK(X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC,
                                               reinterpret_cast<const unsigned char*>("ton-rpk"), -1, -1, 0),
-                   "Failed to set subject name");
-  OPENSSL_CHECK_OK(X509_set_issuer_name(cert.get(), name), "Failed to set issuer name");
+                   "Failed to add common name");
+  OPENSSL_CHECK_OK(X509_set_subject_name(cert.get(), name.get()), "Failed to set subject name");
+  OPENSSL_CHECK_OK(X509_set_issuer_name(cert.get(), name.get()), "Failed to set issuer name");
   // Ed25519 is one-shot: the digest passed to X509_sign must be NULL.
   OPENSSL_CHECK_OK(X509_sign(cert.get(), key, nullptr), "Failed to self-sign RPK certificate");
   return std::move(cert);
