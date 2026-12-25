@@ -661,6 +661,9 @@ PlumtreePartState *BroadcastsPlumtree::Impl::get_part(const td::Bits256 &broadca
 td::Result<PlumtreeFecBroadcastRef> BroadcastsPlumtree::Impl::get_or_create_fec_broadcast_state(
     const td::Bits256 &broadcast_id, PublicKeyHash source, BroadcastCheckResult check, td::uint32 flags,
     const td::Bits256 &full_data_hash, td::uint32 full_data_size, td::uint32 part_size) {
+  if (simple_broadcasts_.contains(broadcast_id)) {
+    return td::Status::Error(ErrorCode::protoviolation, "Plumtree broadcast id collision between simple and FEC state");
+  }
   auto it = broadcasts_.find(broadcast_id);
   if (it != broadcasts_.end()) {
     auto &state = *it->second;
@@ -680,9 +683,9 @@ td::Result<PlumtreeFecBroadcastRef> BroadcastsPlumtree::Impl::get_or_create_fec_
   state->flags = flags;
   state->full_data_size = full_data_size;
   state->part_size = part_size;
-  auto *state_ptr = state.get();
+  auto insert_it = broadcasts_.try_emplace(broadcast_id, std::move(state)).first;
+  auto *state_ptr = insert_it->second.get();
   lru_.put(state_ptr);
-  broadcasts_.emplace(broadcast_id, std::move(state));
   return PlumtreeFecBroadcastRef{state_ptr, true};
 }
 
@@ -774,9 +777,9 @@ PlumtreeMissingPart *BroadcastsPlumtree::Impl::get_or_create_missing_part(const 
   }
 
   auto missing = std::make_unique<PlumtreeMissingPart>(key);
-  auto *result = missing.get();
+  auto insert_it = missing_parts_.try_emplace(key, std::move(missing)).first;
+  auto *result = insert_it->second.get();
   missing_parts_queue_.put(result);
-  missing_parts_.emplace(key, std::move(missing));
   while (missing_parts_.size() > MAX_PENDING_REPAIR_PARTS) {
     auto *oldest = oldest_missing_part();
     erase_missing_part(oldest->key);
@@ -1062,7 +1065,7 @@ void BroadcastsPlumtree::Impl::send(OverlayImpl *overlay, PublicKeyHash send_as,
     VLOG(PLUMTREE_INFO) << overlay << ": no local Plumtree simple source";
     return;
   }
-  if (simple_broadcasts_.contains(broadcast_id) || overlay->is_delivered(broadcast_id)) {
+  if (has_state(broadcast_id) || overlay->is_delivered(broadcast_id)) {
     VLOG(PLUMTREE_INFO) << overlay << ": duplicate Plumtree simple broadcast_id=" << broadcast_id.to_hex();
     return;
   }
@@ -1195,6 +1198,9 @@ void BroadcastsPlumtree::Impl::signed_fec(OverlayImpl *overlay, PlumtreeOutbound
     VLOG(PLUMTREE_WARNING) << overlay << ": Plumtree source became ineligible before signed payload send";
     return;
   }
+  if (!broadcasts_.contains(payload.broadcast_id) && overlay->is_delivered(payload.broadcast_id)) {
+    return;
+  }
   auto broadcast_ref_r = get_or_create_fec_broadcast_state(payload.broadcast_id, payload.source, check, payload.flags,
                                                            payload.full_data_hash, payload.full_data_size, part_size);
   if (broadcast_ref_r.is_error()) {
@@ -1252,7 +1258,11 @@ void BroadcastsPlumtree::Impl::signed_simple(OverlayImpl *overlay, PlumtreeOutbo
     VLOG(PLUMTREE_WARNING) << overlay << ": Plumtree signed simple payload has invalid tree: " << status;
     return;
   }
-  if (simple_broadcasts_.contains(payload.broadcast_id) || overlay->is_delivered(payload.broadcast_id)) {
+  if (payload.tree_index != PLUMTREE_SIMPLE_TREE_INDEX) {
+    VLOG(PLUMTREE_WARNING) << overlay << ": Plumtree signed simple payload must use the simple tree";
+    return;
+  }
+  if (has_state(payload.broadcast_id) || overlay->is_delivered(payload.broadcast_id)) {
     return;
   }
 
@@ -1279,9 +1289,12 @@ void BroadcastsPlumtree::Impl::signed_simple(OverlayImpl *overlay, PlumtreeOutbo
   state->part.certificate = cert;
   state->part.signature = std::move(signed_payload.first);
 
-  auto *state_ptr = state.get();
+  auto [insert_it, inserted] = simple_broadcasts_.try_emplace(payload.broadcast_id, std::move(state));
+  if (!inserted) {
+    return;
+  }
+  auto *state_ptr = insert_it->second.get();
   simple_lru_.put(state_ptr);
-  simple_broadcasts_.emplace(state_ptr->broadcast_id, std::move(state));
 
   overlay->get_broadcasts_limiter(state_ptr->part.source, cert.get()).register_broadcast(payload.data_size);
   forward_payload(overlay, state_ptr->broadcast_id, state_ptr->part, adnl::AdnlNodeIdShort::zero());
@@ -1317,6 +1330,9 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_fec_payload(
   }
   auto broadcast_id = compute_broadcast_id(flags, msg->full_data_hash_, full_data_size, part_size);
   CO_TRY(validate_control_fields(broadcast_id, part_index, tree_index));
+  if (tree_index == PLUMTREE_SIMPLE_TREE_INDEX) {
+    co_return td::Status::Error(ErrorCode::protoviolation, "Plumtree FEC part must use a FEC tree");
+  }
   if (is_original_sender_) {
     // If we are original sender, peers shouldn't send us parts. If they did, they have another source, so we need to prune them.
     if (auto *s = slot(tree_index)) {
@@ -1385,6 +1401,9 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_fec_payload(
     CO_TRY(check_timestamp(timestamp));
     it = broadcasts_.find(broadcast_id);
     if (it == broadcasts_.end()) {
+      if (overlay->is_delivered(broadcast_id)) {
+        co_return td::Status::Error(ErrorCode::notready, "known Plumtree broadcast");
+      }
       CO_TRY(overlay->get_broadcasts_limiter(source_hash, cert.get()).try_register_broadcast(full_data_size));
       auto broadcast_ref = CO_TRY(get_or_create_fec_broadcast_state(broadcast_id, source_hash, check, flags,
                                                                     msg->full_data_hash_, full_data_size, part_size));
@@ -1422,7 +1441,9 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_fec_payload(
                                   cert, part_size, part_hash, std::move(msg->signature_), msg->data_.clone());
   erase_missing_part(payload_key);
 
-  promote_eager(overlay, *s, from, true);
+  if (overlay->peer_receives_plumtree_broadcasts(from)) {
+    promote_eager(overlay, *s, from, true);
+  }
   send_useful(overlay, from, *part, broadcast_id);
   forward_payload(overlay, broadcast_id, *part, from);
 
@@ -1455,6 +1476,9 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_simple_payload(
     co_return td::Status::Error(ErrorCode::protoviolation, "empty Plumtree simple broadcast id");
   }
   CO_TRY(validate_control_fields(broadcast_id, part_index, tree_index));
+  if (tree_index != PLUMTREE_SIMPLE_TREE_INDEX) {
+    co_return td::Status::Error(ErrorCode::protoviolation, "Plumtree simple payload must use the simple tree");
+  }
   if (msg->data_.empty() || msg->data_.size() > Overlays::max_fec_broadcast_size()) {
     co_return td::Status::Error(ErrorCode::protoviolation, "invalid Plumtree simple payload size");
   }
@@ -1479,19 +1503,19 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_simple_payload(
     co_return std::move(origin_status);
   }
 
-  auto it = simple_broadcasts_.find(broadcast_id);
-  if (it == simple_broadcasts_.end() && overlay->is_delivered(broadcast_id)) {
-    co_return td::Status::Error(ErrorCode::notready, "known Plumtree simple broadcast");
-  }
-  bool new_broadcast = it == simple_broadcasts_.end();
-
-  if (auto *known = get_part(broadcast_id, part_index, tree_index)) {
-    if (auto *s = slot(tree_index)) {
+  // Another coroutine may store this broadcast while either precheck is suspended.
+  auto check_duplicate = [&]() -> td::Status {
+    if (has_state(broadcast_id)) {
       remove_eager(overlay, *s, from);
+      send_prune(overlay, from, broadcast_id, part_index, tree_index);
+      return td::Status::Error(ErrorCode::notready, "duplicate Plumtree simple payload");
     }
-    send_prune(overlay, from, broadcast_id, known->part_index, known->tree_index);
-    co_return td::Status::Error(ErrorCode::notready, "duplicate Plumtree simple payload");
-  }
+    if (overlay->is_delivered(broadcast_id)) {
+      return td::Status::Error(ErrorCode::notready, "known Plumtree simple broadcast");
+    }
+    return td::Status::OK();
+  };
+  CO_TRY(check_duplicate());
 
   PublicKey source_key(msg->src_);
   auto source_hash = source_key.compute_short_id();
@@ -1502,12 +1526,9 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_simple_payload(
     co_return td::Status::Error(ErrorCode::protoviolation, "Plumtree simple source is not allowed");
   }
 
-  auto &limiter = overlay->get_broadcasts_limiter(source_hash, cert.get());
-  if (new_broadcast) {
-    CO_TRY(limiter.precheck_new_broadcast(data_size));
-    co_await overlay->precheck_broadcast(source_hash, broadcast_id, {}, false)
-        .trace("precheck Plumtree simple broadcast");
-  }
+  CO_TRY(overlay->get_broadcasts_limiter(source_hash, cert.get()).precheck_new_broadcast(data_size));
+  co_await overlay->precheck_broadcast(source_hash, broadcast_id, {}, false)
+      .trace("precheck Plumtree simple broadcast");
 
   auto data_hash = td::sha256_bits256(msg->data_.as_slice());
   auto to_sign = make_simple_payload_to_sign(broadcast_id, timestamp, tree_index, data_size, data_hash);
@@ -1517,31 +1538,13 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_simple_payload(
   }
 
   note_eager_peer_active(from);
-
-  if (auto *known = get_part(broadcast_id, part_index, tree_index)) {
-    if (auto *s = slot(tree_index)) {
-      remove_eager(overlay, *s, from);
-    }
-    send_prune(overlay, from, broadcast_id, known->part_index, known->tree_index);
-    co_return td::Status::Error(ErrorCode::notready, "duplicate Plumtree simple payload");
-  }
+  CO_TRY(check_duplicate());
 
   co_await overlay->precheck_broadcast(source_hash, broadcast_id, {}, true).trace("precheck Plumtree simple broadcast");
   CO_TRY(check_timestamp(timestamp));
-  if (auto *known = get_part(broadcast_id, part_index, tree_index)) {
-    if (auto *s = slot(tree_index)) {
-      remove_eager(overlay, *s, from);
-    }
-    send_prune(overlay, from, broadcast_id, known->part_index, known->tree_index);
-    co_return td::Status::Error(ErrorCode::notready, "duplicate Plumtree simple payload");
-  }
-  if (!has_state(broadcast_id) && overlay->is_delivered(broadcast_id)) {
-    co_return td::Status::Error(ErrorCode::notready, "known Plumtree simple broadcast");
-  }
+  CO_TRY(check_duplicate());
 
-  CO_TRY(limiter.try_register_broadcast(data_size));
-  plumtree_stats_.note_part_received(tree_index == PLUMTREE_SIMPLE_TREE_INDEX,
-                                     origin == PlumtreePayloadOrigin::RepairResponse);
+  CO_TRY(overlay->get_broadcasts_limiter(source_hash, cert.get()).try_register_broadcast(data_size));
 
   auto state = std::make_unique<PlumtreeSimpleBroadcastState>();
   state->broadcast_id = broadcast_id;
@@ -1558,19 +1561,25 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_simple_payload(
   state->part.certificate = cert;
   state->part.signature = std::move(msg->signature_);
 
-  auto *state_ptr = state.get();
+  auto [it, inserted] = simple_broadcasts_.try_emplace(broadcast_id, std::move(state));
+  if (!inserted) {
+    co_return td::Status::Error(ErrorCode::notready, "duplicate Plumtree simple payload");
+  }
+  auto *state_ptr = it->second.get();
   simple_lru_.put(state_ptr);
-  simple_broadcasts_.emplace(broadcast_id, std::move(state));
+  plumtree_stats_.note_part_received(/* is_slot0 = */ true, origin == PlumtreePayloadOrigin::RepairResponse);
   erase_missing_part(payload_key);
   VLOG(PLUMTREE_INFO) << overlay << ": Plumtree SIMPLE_RECV broadcast_id=" << state_ptr->broadcast_id.to_hex()
                       << " tree_index=" << state_ptr->part.tree_index << " data_size=" << state_ptr->data.size()
                       << " from=" << from;
 
-  promote_eager(overlay, *s, from, true);
+  if (overlay->peer_receives_plumtree_broadcasts(from)) {
+    promote_eager(overlay, *s, from, true);
+  }
   send_useful(overlay, from, state_ptr->part, broadcast_id);
   forward_payload(overlay, broadcast_id, state_ptr->part, from);
   plumtree_stats_.note_delivered_broadcast();
-  plumtree_stats_.note_useful_delivery(timestamp, tree_index == PLUMTREE_SIMPLE_TREE_INDEX);
+  plumtree_stats_.note_useful_delivery(timestamp, /* is_slot0 = */ true);
   overlay->register_delivered_broadcast(state_ptr->broadcast_id);
   co_await check_and_deliver(overlay, state_ptr->part.source, check, state_ptr->data.clone())
       .trace("check Plumtree simple broadcast");
