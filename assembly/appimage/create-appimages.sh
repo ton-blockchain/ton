@@ -37,8 +37,8 @@ for file in ../artifacts/*; do
       $appName.AppDir/usr/lib/ || exit 1
 
     chmod +x ./$appName.AppDir/usr/bin/$appName
-    # create AppImage
-    ./../appimagetool-$ARCH.AppImage -l $appName.AppDir
+    # These command-line tools ship without AppStream catalog entries.
+    "../appimagetool-$ARCH.AppImage" --no-appstream -l "$appName.AppDir" || exit 1
     mv $appName-$ARCH.AppImage artifacts/$appName
   fi
 done
