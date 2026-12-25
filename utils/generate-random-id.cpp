@@ -27,6 +27,8 @@
 */
 #include <iomanip>
 #include <iostream>
+#include <openssl/evp.h>
+#include <openssl/params.h>
 #include <string>
 
 #include "adnl/utils.hpp"
@@ -35,10 +37,72 @@
 #include "dht/dht-node.hpp"
 #include "keys/encryptor.h"
 #include "td/utils/OptionParser.h"
+#include "td/utils/Random.h"
+#include "td/utils/ScopeGuard.h"
+#include "td/utils/crypto.h"
 #include "td/utils/filesystem.h"
+#include "td/utils/misc.h"
+#include "td/utils/port/FileFd.h"
+#include "td/utils/port/Stat.h"
 #include "tl/tl_json.h"
 
 #include "git.h"
+
+namespace {
+
+constexpr size_t ml_dsa_44_seed_size = 32;
+constexpr size_t slh_dsa_sha2_192s_seed_size = 72;
+constexpr size_t pq_seeds_size = ml_dsa_44_seed_size + slh_dsa_sha2_192s_seed_size;
+constexpr size_t max_pq_public_key_size = 1312;
+
+td::Result<std::string> pq_public_key_sha512(const char *algorithm, td::MutableSlice seed) {
+  OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string("seed", seed.data(), seed.size()),
+                         OSSL_PARAM_construct_end()};
+  EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(nullptr, algorithm, nullptr);
+  SCOPE_EXIT {
+    EVP_PKEY_CTX_free(ctx);
+  };
+  EVP_PKEY *key = nullptr;
+  SCOPE_EXIT {
+    EVP_PKEY_free(key);
+  };
+  unsigned char public_key[max_pq_public_key_size];
+  size_t size = sizeof(public_key);
+  if (!ctx || EVP_PKEY_keygen_init(ctx) != 1 || EVP_PKEY_CTX_set_params(ctx, params) != 1 ||
+      EVP_PKEY_generate(ctx, &key) != 1 || EVP_PKEY_get_raw_public_key(key, public_key, &size) != 1) {
+    return td::Status::Error(PSLICE() << "failed to derive " << algorithm << " public key");
+  }
+  return td::hex_encode(td::sha512(td::Slice(public_key, size)));
+}
+
+// The file holds the ML-DSA-44 seed followed by the SLH-DSA-SHA2-192s seed (SK.seed || SK.prf || PK.seed)
+td::Result<td::SecureString> load_or_generate_pq_seeds(td::CSlice path) {
+  if (td::stat(path).is_error()) {
+    td::SecureString seeds(pq_seeds_size);
+    td::Random::secure_bytes(seeds.as_mutable_slice());
+    TRY_RESULT_PREFIX(file, td::FileFd::open(path, td::FileFd::Write | td::FileFd::CreateNew),
+                      "failed to create post-quantum seeds: ");
+    TRY_STATUS_PREFIX(file.write_all(seeds.as_slice()), "failed to write post-quantum seeds: ");
+    TRY_STATUS_PREFIX(file.sync(), "failed to write post-quantum seeds: ");
+    return std::move(seeds);
+  }
+  TRY_RESULT_PREFIX(seeds, td::read_file_secure(path, pq_seeds_size + 1), "failed to read post-quantum seeds: ");
+  if (seeds.size() != pq_seeds_size) {
+    return td::Status::Error(PSLICE() << "post-quantum seeds must be exactly " << pq_seeds_size << " bytes");
+  }
+  return std::move(seeds);
+}
+
+td::Status print_pq_public_key_hashes(td::CSlice path) {
+  TRY_RESULT(seeds, load_or_generate_pq_seeds(path));
+  auto data = seeds.as_mutable_slice();
+  TRY_RESULT(ml_dsa_hash, pq_public_key_sha512("ML-DSA-44", data.substr(0, ml_dsa_44_seed_size)));
+  TRY_RESULT(slh_dsa_hash, pq_public_key_sha512("SLH-DSA-SHA2-192s", data.substr(ml_dsa_44_seed_size)));
+  std::cout << ml_dsa_hash << "\n" << slh_dsa_hash << std::endl;
+  return td::Status::OK();
+}
+
+}  // namespace
 
 int main(int argc, char *argv[]) {
   ton::PrivateKey pk;
@@ -52,7 +116,7 @@ int main(int argc, char *argv[]) {
 
   std::string name = "id_ton";
 
-  p.add_option('m', "mode", "sets mode (one of id/adnl/dht/keys/adnlid)", [&](td::Slice key) { mode = key.str(); });
+  p.add_option('m', "mode", "sets mode (one of id/adnl/dht/keys/adnlid/pq)", [&](td::Slice key) { mode = key.str(); });
   p.add_option('h', "help", "prints this help", [&]() {
     char b[10240];
     td::StringBuilder sb(td::MutableSlice{b, 10000});
@@ -65,7 +129,8 @@ int main(int argc, char *argv[]) {
               << ", Date: " << GitMetadata::CommitDate() << "]\n";
     std::exit(0);
   });
-  p.add_option('n', "name", "path to save private keys to", [&](td::Slice arg) { name = arg.str(); });
+  p.add_option('n', "name", "path to save private keys to (mode pq keeps an existing file and uses its seeds)",
+               [&](td::Slice arg) { name = arg.str(); });
   p.add_checked_option('k', "key", "path to private key to import", [&](td::Slice key) {
     if (!pk.empty()) {
       return td::Status::Error("duplicate '-k' option");
@@ -174,6 +239,12 @@ int main(int argc, char *argv[]) {
     td::write_file(name, pk.export_as_slice()).ensure();
 
     std::cout << name << " " << ton::adnl::AdnlNodeIdShort{n}.serialize() << std::endl;
+  } else if (mode == "pq") {
+    auto status = print_pq_public_key_hashes(name);
+    if (status.is_error()) {
+      std::cerr << status.message().str() << std::endl;
+      return 2;
+    }
   } else {
     std::cerr << "unknown mode " << mode;
     return 2;
