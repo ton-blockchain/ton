@@ -185,6 +185,9 @@ int main(int argc, char* const argv[]) {
     }
   }
 
+  if (source_list.empty() && script_mode && !interactive) {
+    source_list.emplace_back("-");
+  }
   if (source_list.empty()) {
     interactive = true;
   }
