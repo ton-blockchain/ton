@@ -26,6 +26,7 @@
 #include "tolk-version.h"
 #include "compiler-state.h"
 #include "compiler-settings.h"
+#include "td/utils/filesystem.h"
 #include "td/utils/port/path.h"
 #include <cstring>
 #include <getopt.h>
@@ -237,32 +238,15 @@ td::Result<std::string> fs_read_callback(CompilerSettings::FsReadCallbackKind ki
       td::Result<std::string> res_realpath = td::realpath(td::CSlice(path.c_str()));
       if (res_realpath.is_error()) {
         // note, that for non-existing files, `realpath()` on Linux/Mac returns an error,
-        // whereas on Windows, it returns okay, but fails after, on reading, with a message "cannot open file"
+        // whereas on Windows, opening the resolved path can fail later on read
         return td::Status::Error("cannot find file \"" + path + "\"");
       }
       // files with the same realpath are considered equal (imported only once)
       return res_realpath;
     }
     case CompilerSettings::FsReadCallbackKind::ReadFile: {
-      // query here is already resolved realpath
-      std::ifstream ifs(query, std::ios::binary | std::ios::ate);
-      if (!ifs) {
-        return td::Status::Error(std::string{"cannot open file "} + query);
-      }
-
-      std::streampos end_pos = ifs.tellg();
-      if (end_pos == std::ifstream::pos_type(-1)) {
-        return td::Status::Error(std::string{"cannot read file "} + query);
-      }
-
-      std::string str;
-      str.resize(static_cast<size_t>(end_pos));
-      ifs.seekg(0, std::ios::beg);
-      ifs.read(str.data(), static_cast<std::streamsize>(str.size()));
-      if (!ifs) {
-        return td::Status::Error(std::string{"cannot read file "} + query);
-      }
-      return std::move(str);
+      // query is a resolved UTF-8 path, including on Windows.
+      return td::read_file_str(td::CSlice(query));
     }
     default: {
       return td::Status::Error("unknown query kind");
