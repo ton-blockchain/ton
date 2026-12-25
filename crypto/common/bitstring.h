@@ -408,6 +408,9 @@ class BitString : public CntObject {
   unsigned char* ptr;
   unsigned offs, len, bytes_alloc;
 
+  // Only for immediate writes. A later allocation can invalidate the pointer.
+  BitPtr extend(unsigned bits);
+
  public:
   BitString() : ptr(0), offs(0), len(0), bytes_alloc(0) {
   }
@@ -443,6 +446,7 @@ class BitString : public CntObject {
   BitString& reserve_bits(unsigned req_bits);
   BitSliceWrite reserve_bitslice(unsigned req_bits);
   BitString& append(const BitSlice& bs);
+  BitString& append_uint(unsigned long long value, unsigned bits);
   BitSlice subslice(unsigned from, unsigned bits) const;
   BitSliceWrite subslice_write(unsigned from, unsigned bits);
   std::string to_hex() const {
