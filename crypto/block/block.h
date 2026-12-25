@@ -288,6 +288,7 @@ struct BlockLimitStatus {
   td::uint64 gas_used{};
   vm::NewCellStorageStat st_stat;
   vm::MerkleUpdateLeftStat merkle_update_left_stat;
+  vm::NewCellStorageStat::Stat additional_stat;
   vm::CompactMerkleUpdateRightStat merkle_update_right_stat;
   bool compact_merkle_update = false;
   unsigned accounts{}, transactions{}, extra_out_msgs{};
@@ -300,12 +301,17 @@ struct BlockLimitStatus {
   void reset() {
     cur_lt = limits.start_lt;
     st_stat.set_zero();
+    additional_stat.set_zero();
     transactions = accounts = 0;
     gas_used = 0;
     extra_out_msgs = 0;
     pending_msg_descrs = 0;
     public_library_diff = 0;
     collated_data_size_estimate = 0;
+  }
+  td::uint64 estimate_extra_merkle_update_size() const {
+    return compact_merkle_update ? merkle_update_right_stat.estimate_size()
+                                 : merkle_update_left_stat.estimate_proof_size();
   }
   td::uint64 estimate_block_size(const vm::NewCellStorageStat::Stat* extra = nullptr) const;
   int classify() const;

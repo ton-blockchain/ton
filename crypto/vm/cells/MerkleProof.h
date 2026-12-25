@@ -74,6 +74,9 @@ class MerkleProofBuilder {
   const CellUsageTree &get_usage_tree() const {
     return *usage_tree;
   }
+  CellUsageTree &get_usage_tree() {
+    return *usage_tree;
+  }
 };
 
 }  // namespace vm

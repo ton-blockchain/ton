@@ -20,6 +20,8 @@
 
 #include <functional>
 
+#include "td/utils/Span.h"
+#include "td/utils/Status.h"
 #include "td/utils/int_types.h"
 #include "td/utils/logging.h"
 #include "vm/cells/CellTraits.h"
@@ -35,6 +37,8 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
  public:
   using NodeId = td::uint32;
 
+  class Recorder;
+
   struct NodePtr {
    public:
     NodePtr() = default;
@@ -48,6 +52,7 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
     bool on_load(const LoadedCell& loaded_cell) const;
     bool is_loaded() const;
     NodePtr create_child(unsigned ref_id, td::Ref<Cell> cell) const;
+    CellUsageTree* find_from_trees(td::Span<CellUsageTree*> trees) const;
     bool mark_path(CellUsageTree* master_tree) const;
     bool is_from_tree(const CellUsageTree* master_tree) const;
     NodeId node_id() const {
@@ -65,6 +70,7 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
   NodeId root_id() const;
   bool is_loaded(NodeId node_id) const;
   bool has_mark(NodeId node_id) const;
+  td::Status load_marked_paths();
   void set_mark(NodeId node_id, bool mark = true);
   void mark_path(NodeId node_id);
   void add_path_to_proof_stat(NodeId node_id, MerkleUpdateLeftStat& stat);
@@ -94,11 +100,31 @@ class CellUsageTree : public std::enable_shared_from_this<CellUsageTree> {
     td::Ref<Cell> cell;
     unsigned merkle_depth = 0;
   };
+  struct LoadChange {
+    NodeId node_id;
+    bool is_loaded;
+    bool call_load_callback;
+  };
   std::vector<Node> nodes_;
+  std::vector<LoadChange>* load_journal_ = nullptr;
   std::function<void(const LoadedCell&, bool&)> cell_load_callback_;
 
   void on_load(NodeId node_id, const LoadedCell& loaded_cell);
   NodeId create_node(NodeId parent_id, td::Ref<Cell> cell);
   int ignore_loads_ = 0;
+};
+
+class CellUsageTree::Recorder {
+ public:
+  using Checkpoint = size_t;
+
+  void begin_epoch(CellUsageTree* tree);
+  Checkpoint checkpoint() const;
+  void commit_epoch();
+  void rollback(Checkpoint checkpoint);
+
+ private:
+  CellUsageTree* tree_ = nullptr;
+  std::vector<LoadChange> journal_;
 };
 }  // namespace vm
