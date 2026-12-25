@@ -93,6 +93,14 @@ jobs:
           call build-windows-github-2022.bat Enterprise
           if errorlevel 1 exit /b %errorlevel%
 
+      - name: Upload failed dependency logs
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: dependency-logs-windows
+          path: build/dependency-logs/*.log
+          if-no-files-found: ignore
+
       - name: Print ccache stats
         run: ccache --show-stats
 

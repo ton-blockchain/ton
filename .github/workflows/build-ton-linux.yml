@@ -80,6 +80,14 @@ jobs:
         TON_ARCH: ${{ runner.arch == 'ARM64' && 'armv8-a' || 'x86-64' }}
       run: bash assembly/native/build-ubuntu-appimages.sh -a -c
 
+    - name: Upload failed dependency logs
+      if: failure()
+      uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      with:
+        name: dependency-logs-${{ inputs.runner }}-${{ inputs.appimage && 'portable' || 'shared' }}
+        path: build/dependency-logs/*.log
+        if-no-files-found: ignore
+
     - name: Print ccache stats after TON build
       if: ${{ always() }}
       run: |
