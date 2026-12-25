@@ -128,9 +128,12 @@ typedef HashCtx<OpensslEVP_SHA512> SHA512;
 
 struct SHA256Tag {};
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
 #endif
 
 template <>
@@ -179,8 +182,10 @@ struct HashCtx<SHA256Tag> {
   SHA256_CTX ctx_;
 };
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
 #endif
 
 typedef HashCtx<SHA256Tag> SHA256;

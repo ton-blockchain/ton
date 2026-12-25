@@ -210,8 +210,10 @@ if (TON_USE_ROCKSDB)
     # RocksDB otherwise replaces them with plain ccache.
     set(CCACHE_FOUND OFF)
     if (CLANG AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-      # RocksDB's Windows prefetch macro can leave its index unused.
-      string(APPEND CMAKE_CXX_FLAGS " /clang:-Wno-unused-variable")
+      # RocksDB uses offsetof in its option tables, an empty Windows prefetch macro,
+      # and the MSVC-only /Gm- flag in its Debug and Release configurations.
+      string(APPEND CMAKE_CXX_FLAGS " /clang:-Wno-unused-variable /clang:-Wno-invalid-offsetof"
+                                    " -Wno-unused-command-line-argument")
     endif()
     add_subdirectory(third-party/rocksdb EXCLUDE_FROM_ALL)
     # Broken CMake in rocksdb alters properties it has no business changing.
@@ -356,6 +358,10 @@ endif ()
 
 message("Add tl-parser")
 add_subdirectory(third-party/tl-parser EXCLUDE_FROM_ALL)
+if (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  # The bundled Windows getopt implementation uses C declarations without prototypes.
+  target_compile_options(tl-parser PRIVATE /clang:-Wno-deprecated-non-prototype)
+endif()
 
 message("Add ton")
 include(BuildBLST)

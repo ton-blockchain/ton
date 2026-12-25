@@ -38,13 +38,13 @@ jobs:
 
     - name: Cache 3pp Emscripten
       id: cache-3pp-emscripten
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build-wasm/3pp_emscripten
         key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-3pp_em-${{ hashFiles('**/assembly/wasm/fift-func-wasm-build-ubuntu.sh') }}
 
     - name: Restore compiler caches
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ton-wasm-ccache
         key: ubuntu-22.04-${{ runner.arch }}-wasm-ccache-${{ hashFiles('assembly/wasm/fift-func-wasm-build-ubuntu.sh') }}-${{ github.sha }}
