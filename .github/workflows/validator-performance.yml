@@ -1,10 +1,14 @@
 name: Validator performance
 
 on:
+  workflow_call:
+  push:
+    branches: [master, testnet]
   pull_request:
     branches: [master, testnet]
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
+      - '.github/workflows/feature-branch-ci.yml'
       - '.github/workflows/validator-performance.yml'
       - '.gitattributes'
       - '.gitmodules'
@@ -29,17 +33,18 @@ on:
       - '**/*.fif'
       - '**/*.tolk'
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ vars.TON_VALIDATOR_PERF_RUNNER != '' && github.event.pull_request.draft == false }}
-    runs-on: ${{ vars.TON_VALIDATOR_PERF_RUNNER }}
+    if: >-
+      (github.event_name == 'push' && !github.event.deleted && github.actor == 'neodix42') ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    concurrency:
+      group: validator-performance-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    runs-on: ${{ vars.TON_VALIDATOR_PERF_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 180
 
     steps:
@@ -49,25 +54,36 @@ jobs:
           sudo apt-get install -y autoconf automake build-essential clang cmake git libjemalloc-dev \
             libtool ninja-build perl pkg-config python3 time
 
-      - name: Check out benchmark harness from the PR merge revision
+      - name: Check out benchmark harness
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           path: harness
+          fetch-depth: 2
           persist-credentials: false
+
+      - name: Find the baseline for a new branch
+        if: github.event_name == 'push' && github.event.created
+        id: new-branch
+        working-directory: harness
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          base=$(git rev-parse --verify --quiet HEAD^1) || base="$DEFAULT_BRANCH"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Check out base revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || steps.new-branch.outputs.base || github.event.before }}
           path: base
           submodules: recursive
           persist-credentials: false
 
-      - name: Check out PR revision
+      - name: Check out head revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: head
           submodules: recursive
           persist-credentials: false

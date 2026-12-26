@@ -82,12 +82,21 @@ validation, and proof stripping all happen outside measured samples):
   --warmup 0 --iterations 1
 ```
 
-## Pull request comparison
+## GitHub Actions comparison
 
-The validator performance workflow compares the exact base and head commits
-of relevant pull requests into `master` and `testnet`. It builds both revisions
-in Release mode on the same runner and reuses one base-generated corpus per
-workload. Each corpus uses 100,000 accounts and 128 TON or jetton transfers.
+The validator performance workflow runs for relevant, non-draft pull requests
+into `master` and `testnet` for everyone. It also runs for branch pushes by
+`neodix42` and non-draft pull request events triggered by that account against
+other branches.
+
+Pull requests compare the event's base and head commits. Pushes compare the
+branch tips before and after the push. The first push to a new branch uses the
+new tip's first parent as its baseline, or the repository's default branch if
+the tip has no parent.
+
+The workflow builds both revisions in Release mode on the same runner and
+reuses one base-generated corpus per workload. Each corpus uses 100,000 accounts
+and 128 TON or jetton transfers.
 The workflow measures collation and both validation modes in three rounds with
 fresh processes and alternating base and head order. Each process uses one
 scheduler thread, two warmups, and five measured iterations.
@@ -100,7 +109,7 @@ even though both use the v1 manifest schema. The check reports the rejection
 and leaves the affected deltas unavailable. Update a stale PR branch from its
 target branch to run the comparison.
 
-Open the workflow run from the PR check to see the comparison. Each timing is
+Open the workflow run summary to see the comparison. Each timing is
 the median of the process medians. Peak RSS is the highest process resident
 memory across the rounds, including corpus loading and warmup. The size metric is
 the unstripped Release `validator-engine` file size. Each collation process checks
@@ -110,10 +119,10 @@ Performance changes are informational, with a 5% threshold for highlighting.
 Build, benchmark, or correctness failures fail the check. The workflow artifact
 contains the report, results, and logs.
 
-Set `TON_VALIDATOR_PERF_RUNNER` under **Settings → Secrets and variables → Actions
-→ Variables** to the label of a dedicated Linux x86-64 runner. The benchmark job
-is skipped while the variable is unset. The workflow installs build tools with
-`sudo apt-get`. Use Ubuntu 26.04 or prepare an Ubuntu 24.04 runner with Clang 21
+The job defaults to the GitHub-hosted `ubuntu-26.04` runner. To use a dedicated
+Linux x86-64 runner, set `TON_VALIDATOR_PERF_RUNNER` under **Settings → Secrets
+and variables → Actions → Variables** to its label. The workflow installs build
+tools with `sudo apt-get`. Use Ubuntu 26.04 or prepare an Ubuntu 24.04 runner with Clang 21
 or newer available as `clang` and `clang++`.
 [GitHub Actions configuration variables](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables)
 

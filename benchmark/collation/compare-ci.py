@@ -331,10 +331,10 @@ def metric_row(name: str, values: Sequence[float | None], divisor: int, unit: st
 
 
 def render(results: Results, args: argparse.Namespace) -> str:
-    table = ["| Metric | Base | PR | Change |", "| --- | ---: | ---: | ---: |"]
+    table = ["| Metric | Base | Head | Change |", "| --- | ---: | ---: | ---: |"]
     lines = ["## Validator performance", ""]
     if len(results.revisions) == 2:
-        lines += [f"Base `{results.revisions['base']}` · PR `{results.revisions['head']}`", ""]
+        lines += [f"Base `{results.revisions['base']}` · Head `{results.revisions['head']}`", ""]
     lines += [
         f"{args.accounts:,} accounts and {args.transfers} transfers per workload. "
         f"{args.rounds} fresh processes per revision and profile, with {args.warmup} warmups "
@@ -411,7 +411,7 @@ def main() -> int:
         "--base-source", type=Path, required=True, help="base checkout with submodules"
     )
     parser.add_argument(
-        "--head-source", type=Path, required=True, help="PR checkout with submodules"
+        "--head-source", type=Path, required=True, help="head checkout with submodules"
     )
     parser.add_argument(
         "--output", type=Path, required=True, help="new output directory for the report and logs"
