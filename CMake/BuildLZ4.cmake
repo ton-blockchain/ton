@@ -1,4 +1,5 @@
 include(AndroidThirdParty)
+include(BundledSourceDependencies)
 
 get_filename_component(TON_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(TON_THIRD_PARTY_SOURCE_DIR "${TON_SOURCE_DIR}/third-party")
@@ -6,6 +7,7 @@ set(TON_THIRD_PARTY_BINARY_DIR "${CMAKE_BINARY_DIR}/third-party")
 
 set(LZ4_SOURCE_DIR ${TON_THIRD_PARTY_SOURCE_DIR}/lz4)
 set(LZ4_BINARY_DIR ${TON_THIRD_PARTY_BINARY_DIR}/lz4)
+ton_bundled_source_dependencies(LZ4_SOURCES "${LZ4_SOURCE_DIR}")
 
 if (USE_EMSCRIPTEN OR EMSCRIPTEN)
   set(LZ4_BINARY_DIR ${TON_THIRD_PARTY_BINARY_DIR}/lz4-emscripten)
@@ -21,7 +23,7 @@ if (USE_EMSCRIPTEN OR EMSCRIPTEN)
       COMMAND emmake make -C ${LZ4_BUILD_DIR} -j16 CC=emcc AR=emar RANLIB=emranlib
       COMMAND ${CMAKE_COMMAND} -E copy ${LZ4_BUILD_DIR}/lib/liblz4.a ${LZ4_LIBRARY}
       COMMENT "Build lz4 with emscripten"
-      DEPENDS ${LZ4_SOURCE_DIR}/lib/lz4.c
+      DEPENDS ${LZ4_SOURCES}
       OUTPUT ${LZ4_LIBRARY}
   )
 elseif (ANDROID)
@@ -152,7 +154,7 @@ elseif (ANDROID)
       COMMAND ${CMAKE_COMMAND} --build ${LZ4_BUILD_DIR} --config Release --parallel 16
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${LZ4_SOURCE_DIR}/lib ${LZ4_INCLUDE_DIRS}
       COMMENT "Build lz4 (Android)"
-      DEPENDS ${LZ4_SOURCE_DIR}
+      DEPENDS ${LZ4_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/CMake/PatchLZ4.cmake
       OUTPUT ${LZ4_LIBRARY}
   )
 else()
@@ -173,7 +175,7 @@ else()
   if (MSVC)
     if (NOT EXISTS "${LZ4_LIBRARY}")
       execute_process(
-        COMMAND msbuild liblz4.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${LZ4_MSVC_OUT_DIR} /p:IntDir=${LZ4_MSVC_INT_DIR}
+        COMMAND ${TON_RUN_DEPENDENCY} msbuild liblz4.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${LZ4_MSVC_OUT_DIR} /p:IntDir=${LZ4_MSVC_INT_DIR}
         WORKING_DIRECTORY ${LZ4_PROJECT_DIR}
         RESULT_VARIABLE LZ4_BUILD_RESULT
       )
@@ -183,9 +185,9 @@ else()
     endif()
     add_custom_command(
         WORKING_DIRECTORY ${LZ4_PROJECT_DIR}
-        COMMAND msbuild liblz4.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${LZ4_MSVC_OUT_DIR} /p:IntDir=${LZ4_MSVC_INT_DIR}
+        COMMAND ${TON_RUN_DEPENDENCY} msbuild liblz4.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${LZ4_MSVC_OUT_DIR} /p:IntDir=${LZ4_MSVC_INT_DIR}
         COMMENT "Build lz4 (MSVC)"
-        DEPENDS ${LZ4_SOURCE_DIR}
+        DEPENDS ${LZ4_SOURCES}
         OUTPUT ${LZ4_LIBRARY}
     )
   else()
@@ -208,15 +210,15 @@ else()
 
     add_custom_command(
         WORKING_DIRECTORY ${LZ4_BINARY_DIR}
-        COMMAND ${CMAKE_COMMAND} -E echo "Patching LZ4 CMakeLists.txt"
+        COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND} -E echo "Patching LZ4 CMakeLists.txt"
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${LZ4_BUILD_DIR}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${LZ4_BUILD_DIR}
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${LZ4_CMAKE_SOURCE_DIR}
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${LZ4_SOURCE_DIR} ${LZ4_CMAKE_SOURCE_DIR}
-        COMMAND ${CMAKE_COMMAND}
+        COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND}
           -DLZ4_CMAKE_FILE=${LZ4_CMAKE_SOURCE_DIR}/build/cmake/CMakeLists.txt
           -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/PatchLZ4.cmake
-        COMMAND ${CMAKE_COMMAND}
+        COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND}
           -S ${LZ4_CMAKE_SOURCE_DIR}/build/cmake
           -B ${LZ4_BUILD_DIR}
           ${LZ4_CMAKE_GENERATOR_ARGS}
@@ -231,9 +233,9 @@ else()
           -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${LZ4_BINARY_DIR}/lib
           -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE=${LZ4_BINARY_DIR}/lib
           -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY_DEBUG=${LZ4_BINARY_DIR}/lib
-        COMMAND ${CMAKE_COMMAND} --build ${LZ4_BUILD_DIR} --config Release --parallel 16
+        COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND} --build ${LZ4_BUILD_DIR} --config Release --parallel 16
         COMMENT "Build lz4"
-        DEPENDS ${LZ4_SOURCE_DIR}
+        DEPENDS ${LZ4_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/CMake/PatchLZ4.cmake
         OUTPUT ${LZ4_LIBRARY}
     )
   endif()

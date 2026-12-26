@@ -6,6 +6,12 @@
 #include <type_traits>
 #include <utility>
 
+#if __has_cpp_attribute(no_unique_address)
+#define TD_CORO_NO_UNIQUE_ADDRESS [[no_unique_address]]
+#else
+#define TD_CORO_NO_UNIQUE_ADDRESS
+#endif
+
 namespace td::actor {
 
 template <class R>
@@ -75,7 +81,7 @@ struct FireAndForget {
 
 template <class T>
 struct ReadyAwaitable {
-  [[no_unique_address]] T value;
+  TD_CORO_NO_UNIQUE_ADDRESS T value;
   constexpr bool await_ready() const noexcept {
     return true;
   }
@@ -110,17 +116,17 @@ inline std::coroutine_handle<> decode_continuation(uintptr_t token) noexcept {
 
 template <class T>
 struct [[nodiscard]] SkipAwaitTransform {
-  [[no_unique_address]] T awaitable;
+  TD_CORO_NO_UNIQUE_ADDRESS T awaitable;
 };
 
 template <class T>
 struct Wrapped {
-  [[no_unique_address]] T value;
+  TD_CORO_NO_UNIQUE_ADDRESS T value;
 };
 
 template <class T>
 struct Traced {
-  [[no_unique_address]] T value;
+  TD_CORO_NO_UNIQUE_ADDRESS T value;
   std::string trace;
 };
 

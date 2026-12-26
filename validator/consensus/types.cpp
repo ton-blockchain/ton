@@ -273,7 +273,7 @@ CandidateHashData Candidate::hash_data() const {
   return std::visit(td::overloaded(empty_fn, block_fn), block);
 }
 
-tl::CandidateDataRef Candidate::to_data_tl() const {
+tl::CandidateDataRef Candidate::to_data_tl(const CandidateRootsRef& local_roots) const {
   auto empty_fn = [&](const BlockIdExt& referenced_block) -> tl::CandidateDataRef {
     return create_tl_object<tl::empty>(id.slot, parent_id->to_tl(), create_tl_block_id(referenced_block),
                                        signature.clone());
@@ -285,7 +285,7 @@ tl::CandidateDataRef Candidate::to_data_tl() const {
                                               .root_hash = candidate.id.root_hash,
                                               .data = block_data_with_hashes(),
                                               .collated_data = candidate.collated_data.clone(),
-                                              .roots = roots})
+                                              .roots = local_roots.not_null() ? local_roots : roots})
             .move_as_ok(),
         signature.clone());
   };
@@ -299,8 +299,8 @@ td::BufferSlice Candidate::serialize() const {
   return create_serialize_tl_object<tl::candidate>(1, to_data_tl(), delegation->to_tl());
 }
 
-td::BufferSlice Candidate::serialize_for_broadcast() const {
-  return serialize_tl_object(to_data_tl(), true);
+td::BufferSlice Candidate::serialize_for_broadcast(const CandidateRootsRef& local_roots) const {
+  return serialize_tl_object(to_data_tl(local_roots), true);
 }
 
 bool Candidate::is_empty() const {

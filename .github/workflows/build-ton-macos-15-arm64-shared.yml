@@ -41,7 +41,7 @@ jobs:
 
       - name: Restore cache TON
         id: cache-ton
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ccache
           key: ${{ runner.os }}-${{ runner.arch }}-15-shared-ccache-${{ steps.date-stamp.outputs.timestamp }}
@@ -55,6 +55,14 @@ jobs:
           chmod +x build-macos-shared.sh
           ./build-macos-shared.sh -t -c -o 16.0
 
+      - name: Upload failed dependency logs
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: dependency-logs-macos-shared
+          path: build/dependency-logs/*.log
+          if-no-files-found: ignore
+
       - name: Print ccache stats after TON build
         if: ${{ always() }}
         run: |
@@ -63,7 +71,7 @@ jobs:
 
       - name: Save cache TON
         if: ${{ success() }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ccache
           key: ${{ steps.cache-ton.outputs.cache-primary-key }}

@@ -132,7 +132,7 @@ struct promise_common {
 
 template <class ResultT>
 struct promise_value : promise_common {
-  [[no_unique_address]] ResultT result;
+  TD_CORO_NO_UNIQUE_ADDRESS ResultT result;
 
   template <class TT>
   void return_value(TT&& v) noexcept

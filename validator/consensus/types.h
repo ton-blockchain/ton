@@ -200,7 +200,7 @@ struct Candidate : td::CntObject {
   BlockIdExt block_id() const;
   CandidateHashData hash_data() const;
   td::BufferSlice serialize() const;
-  td::BufferSlice serialize_for_broadcast() const;
+  td::BufferSlice serialize_for_broadcast(const CandidateRootsRef& local_roots = {}) const;
   bool is_empty() const;
   adnl::AdnlNodeIdShort collated_by(const Bus& bus) const;
   block::BlockDataWithHashes block_data_with_hashes() const;
@@ -212,7 +212,7 @@ struct Candidate : td::CntObject {
                                                          std::optional<PeerValidatorId> src,
                                                          std::optional<td::uint32> expected_slot);
 
-  tl::CandidateDataRef to_data_tl() const;
+  tl::CandidateDataRef to_data_tl(const CandidateRootsRef& local_roots = {}) const;
 
  public:
   CandidateId id;

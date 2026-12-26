@@ -112,7 +112,7 @@ class ChainBuffer : public StreamWriterInterface, public StreamReaderInterface {
     Options options_;
   } shared_;
 
-  char pad1[128];
+  [[maybe_unused]] char pad1[128];
 
   struct ReaderData {
     ChainBufferReader buf_;
@@ -121,7 +121,7 @@ class ChainBuffer : public StreamWriterInterface, public StreamReaderInterface {
     std::vector<IoSlice> io_slices_;
   } reader_;
 
-  char pad2[128];
+  [[maybe_unused]] char pad2[128];
 
   struct WriterData {
     ChainBufferWriter buf_;

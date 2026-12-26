@@ -1,4 +1,4 @@
-#/bin/bash
+#!/bin/bash
 
 #sudo apt-get update
 #sudo apt-get install -y build-essential git cmake ninja-build automake libtool texinfo autoconf libc++-dev libc++abi-dev ccache
@@ -24,36 +24,36 @@ else
   export CCACHE_DISABLE=1
 fi
 
-if [ ! -d "build" ]; then
-  mkdir build
-  cd build
-else
-  cd build || exit
-  rm -rf .ninja* CMakeCache.txt
+mkdir -p build && cd build || exit 1
+
+cmake_args=(
+  -GNinja
+  -DCMAKE_C_COMPILER=clang-22
+  -DCMAKE_CXX_COMPILER=clang++-22
+  -DCMAKE_BUILD_TYPE:STRING=Release
+  -DPORTABLE=ON
+  -DTON_USE_JEMALLOC=OFF
+  -DTON_WERROR_BUILD=OFF
+  -DTON_ARCH="${TON_ARCH:-native}"
+  ..
+)
+cached_compilers() {
+  if [[ -f CMakeCache.txt ]]; then
+    grep -E '^CMAKE_(C|CXX)_COMPILER:' CMakeCache.txt
+  fi
+}
+previous_compilers=$(cached_compilers)
+cmake "${cmake_args[@]}" || exit 1
+# CMake resets other cache options when changing a configured compiler.
+if [[ -n "$previous_compilers" && "$previous_compilers" != "$(cached_compilers)" ]]; then
+  cmake "${cmake_args[@]}" || exit 1
 fi
-
-CMAKE_EXTRA_ARGS=()
-# Leave TON_ARCH unset to use the CMake default (native), independently of ccache.
-if [ -n "${TON_ARCH}" ]; then
-  CMAKE_EXTRA_ARGS+=("-DTON_ARCH=${TON_ARCH}")
-fi
-
-cmake -GNinja .. \
--DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
--DPORTABLE=1 \
--DCMAKE_BUILD_TYPE=Release \
-"${CMAKE_EXTRA_ARGS[@]}"
-
-
-test $? -eq 0 || { echo "Can't configure ton"; exit 1; }
 
 ninja tonlibjson emulator
 test $? -eq 0 || { echo "Can't compile tonlibjson and emulator"; exit 1; }
 
 cd ..
 
-mkdir artifacts
-mv build/tonlib/libtonlibjson.so.0.5 build/tonlib/libtonlibjson.so
-cp build/tonlib/libtonlibjson.so \
-   build/emulator/libemulator.so \
-   artifacts
+mkdir -p artifacts || exit 1
+cp build/tonlib/libtonlibjson.so.0.5 artifacts/libtonlibjson.so || exit 1
+cp build/emulator/libemulator.so artifacts/

@@ -1,4 +1,5 @@
 include(AndroidThirdParty)
+include(BundledSourceDependencies)
 
 get_filename_component(TON_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(TON_THIRD_PARTY_SOURCE_DIR "${TON_SOURCE_DIR}/third-party")
@@ -36,7 +37,7 @@ elseif (MSVC)
   set(SODIUM_MSVC_INT_DIR "${SODIUM_BINARY_DIR}/obj/")
   if (NOT EXISTS "${SODIUM_LIBRARY}")
     execute_process(
-      COMMAND msbuild libsodium.vcxproj /p:Configuration=ReleaseLIB /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${SODIUM_MSVC_OUT_DIR} /p:IntDir=${SODIUM_MSVC_INT_DIR}
+      COMMAND ${TON_RUN_DEPENDENCY} msbuild libsodium.vcxproj /p:Configuration=ReleaseLIB /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${SODIUM_MSVC_OUT_DIR} /p:IntDir=${SODIUM_MSVC_INT_DIR}
       WORKING_DIRECTORY ${SODIUM_PROJECT_DIR}
       RESULT_VARIABLE SODIUM_BUILD_RESULT
     )
@@ -44,14 +45,18 @@ elseif (MSVC)
       message(FATAL_ERROR "Sodium build failed with code ${SODIUM_BUILD_RESULT}")
     endif()
   endif()
+  # The MSVC project copies this header into the source tree during the build.
+  ton_bundled_source_dependencies(SODIUM_SOURCES "${SODIUM_SOURCE_DIR}"
+    "${SODIUM_INCLUDE_DIR}/sodium/version.h")
   add_custom_command(
     WORKING_DIRECTORY ${SODIUM_PROJECT_DIR}
-    COMMAND msbuild libsodium.vcxproj /p:Configuration=ReleaseLIB /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${SODIUM_MSVC_OUT_DIR} /p:IntDir=${SODIUM_MSVC_INT_DIR}
+    COMMAND ${TON_RUN_DEPENDENCY} msbuild libsodium.vcxproj /p:Configuration=ReleaseLIB /p:Platform=x64 /p:PlatformToolset=v143 /p:OutDir=${SODIUM_MSVC_OUT_DIR} /p:IntDir=${SODIUM_MSVC_INT_DIR}
     COMMENT "Build sodium (MSVC)"
-    DEPENDS ${SODIUM_SOURCE_DIR}
+    DEPENDS ${SODIUM_SOURCES}
     OUTPUT ${SODIUM_LIBRARY}
   )
 elseif (ANDROID OR NOT NIX)
+  ton_bundled_source_dependencies(SODIUM_SOURCES "${SODIUM_SOURCE_DIR}")
   if (ANDROID)
     set(SODIUM_BINARY_DIR ${TON_ANDROID_THIRD_PARTY_DIR}/libsodium/${TON_ANDROID_SODIUM_DIR})
     set(SODIUM_BUILD_DIR ${SODIUM_BINARY_DIR}/src)
@@ -116,13 +121,13 @@ elseif (ANDROID OR NOT NIX)
       WORKING_DIRECTORY ${SODIUM_BINARY_DIR}
       COMMAND ${CMAKE_COMMAND} -E rm -rf ${SODIUM_BUILD_DIR}
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${SODIUM_SOURCE_DIR} ${SODIUM_BUILD_DIR}
-      COMMAND ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' ./configure ${SODIUM_CONFIGURE_ARGS_STR}"
-      COMMAND ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' make clean"
-      COMMAND ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' make -j16"
-      COMMAND ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' make install"
+      COMMAND ${TON_RUN_DEPENDENCY} ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' ./configure ${SODIUM_CONFIGURE_ARGS_STR}"
+      COMMAND ${TON_RUN_DEPENDENCY} ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' make clean"
+      COMMAND ${TON_RUN_DEPENDENCY} ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' make -j16"
+      COMMAND ${TON_RUN_DEPENDENCY} ${MSYS2_BASH} -lc "cd '${SODIUM_BUILD_DIR}' && CC='${SODIUM_CC}' CXX='${SODIUM_CXX}' AR='${SODIUM_AR}' RANLIB='${SODIUM_RANLIB}' CFLAGS='${SODIUM_CFLAGS}' CXXFLAGS='${SODIUM_CXXFLAGS}' make install"
       COMMAND ${CMAKE_COMMAND} -E echo "Skip ranlib on MinGW"
       COMMENT "Build sodium"
-      DEPENDS ${SODIUM_SOURCE_DIR} ${CMAKE_CURRENT_LIST_FILE}
+      DEPENDS ${SODIUM_SOURCES} ${CMAKE_CURRENT_LIST_FILE}
       OUTPUT ${SODIUM_LIBRARY}
     )
   else()
@@ -131,7 +136,7 @@ elseif (ANDROID OR NOT NIX)
       COMMAND ${CMAKE_COMMAND} -E rm -rf ${SODIUM_BUILD_DIR}
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${SODIUM_SOURCE_DIR} ${SODIUM_BUILD_DIR}
       COMMAND ${CMAKE_COMMAND} -E rm -f ${SODIUM_LIBRARY}
-      COMMAND ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
+      COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
         CC=${SODIUM_CC}
         CXX=${SODIUM_CXX}
         AR=${SODIUM_AR}
@@ -139,7 +144,7 @@ elseif (ANDROID OR NOT NIX)
         CFLAGS=${SODIUM_CFLAGS}
         CXXFLAGS=${SODIUM_CXXFLAGS}
         ./configure ${SODIUM_CONFIGURE_ARGS}
-      COMMAND ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
+      COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
         CC=${SODIUM_CC}
         CXX=${SODIUM_CXX}
         AR=${SODIUM_AR}
@@ -147,7 +152,7 @@ elseif (ANDROID OR NOT NIX)
         CFLAGS=${SODIUM_CFLAGS}
         CXXFLAGS=${SODIUM_CXXFLAGS}
         make clean
-      COMMAND ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
+      COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
         CC=${SODIUM_CC}
         CXX=${SODIUM_CXX}
         AR=${SODIUM_AR}
@@ -155,7 +160,7 @@ elseif (ANDROID OR NOT NIX)
         CFLAGS=${SODIUM_CFLAGS}
         CXXFLAGS=${SODIUM_CXXFLAGS}
         make -j16
-      COMMAND ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
+      COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND} -E chdir ${SODIUM_BUILD_DIR} ${CMAKE_COMMAND} -E env
         CC=${SODIUM_CC}
         CXX=${SODIUM_CXX}
         AR=${SODIUM_AR}
@@ -165,7 +170,7 @@ elseif (ANDROID OR NOT NIX)
         make install
       COMMAND ${SODIUM_RANLIB} ${SODIUM_LIBRARY}
       COMMENT "Build sodium"
-      DEPENDS ${SODIUM_SOURCE_DIR} ${CMAKE_CURRENT_LIST_FILE}
+      DEPENDS ${SODIUM_SOURCES} ${CMAKE_CURRENT_LIST_FILE}
       OUTPUT ${SODIUM_LIBRARY}
     )
   endif()

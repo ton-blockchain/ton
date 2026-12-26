@@ -162,6 +162,14 @@ endif()
 
 # Ensure custom build modules (including OpenSSL/Sodium) are available early for QUIC/crypto checks.
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMake" ${CMAKE_MODULE_PATH})
+# Keep full dependency output for verbose builds and hosts without Python.
+if (CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$" AND NOT USE_EMSCRIPTEN AND NOT CMAKE_VERBOSE_MAKEFILE)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if (Python3_Interpreter_FOUND)
+    set(TON_RUN_DEPENDENCY "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/CMake/run_dependency.py"
+        "${CMAKE_BINARY_DIR}/dependency-logs")
+  endif()
+endif()
 include(BuildOpenSSL)
 include(BuildSodium)
 include(BuildLZ4)
@@ -201,6 +209,12 @@ if (TON_USE_ROCKSDB)
     # Preserve the parent compiler launchers, including when caching is disabled.
     # RocksDB otherwise replaces them with plain ccache.
     set(CCACHE_FOUND OFF)
+    if (CLANG AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+      # RocksDB uses offsetof in its option tables, an empty Windows prefetch macro,
+      # and the MSVC-only /Gm- flag in its Debug and Release configurations.
+      string(APPEND CMAKE_CXX_FLAGS " /clang:-Wno-unused-variable /clang:-Wno-invalid-offsetof"
+                                    " -Wno-unused-command-line-argument")
+    endif()
     add_subdirectory(third-party/rocksdb EXCLUDE_FROM_ALL)
     # Broken CMake in rocksdb alters properties it has no business changing.
     set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE)
@@ -319,6 +333,18 @@ if (USE_QUIC)
       set(HAVE_SSL_SET_QUIC_TLS_CBS TRUE CACHE BOOL "OpenSSL QUIC support" FORCE)
     endif()
     add_subdirectory(third-party/ngtcp2 EXCLUDE_FROM_ALL)
+    if (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+      # ngtcp2 sets its own -Wall, which clang-cl interprets as -Weverything.
+      foreach(target ngtcp2 ngtcp2_static ngtcp2_crypto_ossl ngtcp2_crypto_ossl_static)
+        if (TARGET ${target})
+          get_target_property(flags ${target} COMPILE_FLAGS)
+          if (flags)
+            string(REGEX REPLACE "(^| )-Wall( |$)" "\\1/clang:-Wall\\2" flags "${flags}")
+            set_property(TARGET ${target} PROPERTY COMPILE_FLAGS "${flags}")
+          endif()
+        endif()
+      endforeach()
+    endif()
     set(NGTCP2_ROOT ${CMAKE_SOURCE_DIR}/third-party/ngtcp2)
   endfunction()
   ngtcp2_scope()
@@ -332,6 +358,10 @@ endif ()
 
 message("Add tl-parser")
 add_subdirectory(third-party/tl-parser EXCLUDE_FROM_ALL)
+if (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  # The bundled Windows getopt implementation uses C declarations without prototypes.
+  target_compile_options(tl-parser PRIVATE /clang:-Wno-deprecated-non-prototype)
+endif()
 
 message("Add ton")
 include(BuildBLST)
@@ -371,6 +401,10 @@ endif()
 
 
 if (TON_ARCH AND NOT MSVC)
+  if (NOT TON_ARCH STREQUAL TON_CHECKED_ARCH)
+    unset(COMPILER_OPT_ARCH_SUPPORTED CACHE)
+    set(TON_CHECKED_ARCH "${TON_ARCH}" CACHE INTERNAL "Architecture used in the compiler flag check")
+  endif()
   CHECK_CXX_COMPILER_FLAG( "-march=${TON_ARCH}" COMPILER_OPT_ARCH_SUPPORTED )
   if (TON_ARCH STREQUAL "apple-m1")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mcpu=${TON_ARCH}")
@@ -386,6 +420,9 @@ endif()
 
 if (TON_USE_JEMALLOC)
   find_package(jemalloc REQUIRED)
+else()
+  set(JEMALLOC_LIBRARIES "")
+  set(JEMALLOC_FOUND FALSE)
 endif()
 
 if (NIX)
@@ -415,10 +452,14 @@ if (MSVC)
     string(REPLACE "/RTC1" " " CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
   endif()
   add_definitions(-D_SCL_SECURE_NO_WARNINGS -D_CRT_SECURE_NO_WARNINGS)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP /W4 /wd4100 /wd4127 /wd4324 /wd4456 /wd4457 /wd4458 /wd4505 /wd4702")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W4 /wd4100 /wd4127 /wd4324 /wd4456 /wd4457 /wd4458 /wd4505 /wd4702")
   if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /clang:-Wno-c++98-compat /clang:-Wno-c++98-compat-pedantic /clang:-Wno-shadow")
+  else()
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP")
+    add_compile_options(/experimental:external /external:anglebrackets)
   endif()
+  add_compile_options(/external:W0)
 elseif (CLANG OR GCC)
   if (GCC)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstrong-eval-order=some")
@@ -480,12 +521,13 @@ set(TONLIB_COMPILE "0")
   set(TONLIB_COMPILE "1")
 #END tonlib
 
-if (MSVC)
-  add_compile_options(/experimental:external /external:anglebrackets /external:W0)
-endif()
-
 if (GCC OR CLANG)
-  add_compile_options(-Wall)
+  if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    # clang-cl interprets bare -Wall as MSVC /Wall, which enables -Weverything.
+    add_compile_options(/clang:-Wall)
+  else()
+    add_compile_options(-Wall)
+  endif()
   add_compile_options(-Wextra)
 
   add_compile_options(-Wpointer-arith)
@@ -634,7 +676,7 @@ if (NOT CMAKE_CROSSCOMPILING)
   if (TDUTILS_MIME_TYPE)
     set(TDMIME_AUTO tdmime_auto)
   endif()
-  add_custom_target(prepare_cross_compiling DEPENDS tl_generate_common tlb_generate_block gen_fif ${TDMIME_AUTO})
+  add_custom_target(prepare_cross_compiling DEPENDS tl_prepare_cross_compiling tlb_generate_block gen_fif ${TDMIME_AUTO})
 endif()
 
 #TESTS

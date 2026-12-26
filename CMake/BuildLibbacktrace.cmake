@@ -8,6 +8,7 @@
 #   2. Build from submodule (default): uses third-party/libbacktrace
 
 include(ExternalProject)
+include(BundledSourceDependencies)
 
 # Skip libbacktrace on Android/emscripten - it doesn't work well there
 if(ANDROID OR USE_EMSCRIPTEN OR EMSCRIPTEN)
@@ -89,12 +90,14 @@ ExternalProject_Add(
   libbacktrace_external
   PREFIX "${LIBBACKTRACE_ROOT_DIR}"
   SOURCE_DIR "${LIBBACKTRACE_SOURCE_DIR}"
-  CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env ${LIBBACKTRACE_ENV}
+  CONFIGURE_COMMAND ${TON_RUN_DEPENDENCY} ${CMAKE_COMMAND} -E env ${LIBBACKTRACE_ENV}
     <SOURCE_DIR>/configure ${LIBBACKTRACE_CONFIGURE_ARGS}
-  BUILD_COMMAND make
-  INSTALL_COMMAND make install
+  BUILD_COMMAND ${TON_RUN_DEPENDENCY} make
+  INSTALL_COMMAND ${TON_RUN_DEPENDENCY} make install
   BUILD_BYPRODUCTS "${LIBBACKTRACE_LIBRARY}"
 )
+ton_bundled_source_dependencies(LIBBACKTRACE_SOURCES "${LIBBACKTRACE_SOURCE_DIR}")
+ExternalProject_Add_StepDependencies(libbacktrace_external configure ${LIBBACKTRACE_SOURCES})
 
 # Create imported target
 add_library(libbacktrace STATIC IMPORTED GLOBAL)
