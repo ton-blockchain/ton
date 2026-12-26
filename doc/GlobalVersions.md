@@ -376,3 +376,6 @@ __Enabled in mainnet on 2026-11-25__
 
 - New Merkle update format in blocks: compact Merkle update.
 - Blocks are serialized with mode 23 instead of 31.
+
+### TVM changes
+- `LSHIFT` and `QLSHIFT` (stack-provided shift) now return `0` when the shifted value is `0`, for any shift from `0` to `1023`. Previously a shift of `260` or more threw an integer overflow (`QLSHIFT` returned `NaN`).
