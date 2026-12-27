@@ -17,6 +17,8 @@ from pathlib import Path
 REVISIONS = ("base", "head")
 WORKLOADS = ("transfer", "jetton")
 PREFIX = "COLLATION-VALIDATION-BENCH "
+TableRow = tuple[str, str, str, str]
+TABLE_HEADER: TableRow = ("Metric", "Base", "Head", "Change")
 
 
 @dataclass(frozen=True)
@@ -317,7 +319,7 @@ def compare(
                     )
 
 
-def metric_row(name: str, values: Sequence[float | None], divisor: int, unit: str) -> str:
+def metric_row(name: str, values: Sequence[float | None], divisor: int, unit: str) -> TableRow:
     base, head = values
     formatted = [
         f"{value / divisor:,.2f} {unit}" if value is not None else "Unavailable" for value in values
@@ -327,12 +329,11 @@ def metric_row(name: str, values: Sequence[float | None], divisor: int, unit: st
         delta = 100 * (head - base) / base
         marker = "🔴 " if delta >= 5 else "🟢 " if delta <= -5 else ""
         change = f"{marker}{delta:+.1f}%"
-    return f"| {name} | {formatted[0]} | {formatted[1]} | {change} |"
+    return name, formatted[0], formatted[1], change
 
 
-def render(results: Results, args: argparse.Namespace) -> str:
-    table = ["| Metric | Base | Head | Change |", "| --- | ---: | ---: | ---: |"]
-    lines = ["## Validator performance", ""]
+def render(results: Results, args: argparse.Namespace, *, console: bool = False) -> str:
+    lines: list[str | TableRow] = ["## Validator performance", ""]
     if len(results.revisions) == 2:
         lines += [f"Base `{results.revisions['base']}` · Head `{results.revisions['head']}`", ""]
     lines += [
@@ -343,7 +344,7 @@ def render(results: Results, args: argparse.Namespace) -> str:
         "Wall time is the median of process medians. Peak RSS is the largest whole-process peak. "
         "Changes of 5% or more are highlighted for review.",
         "",
-        *table,
+        TABLE_HEADER,
         metric_row(
             "Release validator-engine size",
             [results.binary_bytes.get(r) for r in REVISIONS],
@@ -359,7 +360,7 @@ def render(results: Results, args: argparse.Namespace) -> str:
                 "The comparison requires raw candidate BoCs and a disabled signature cache.",
                 "",
             ]
-        lines += table
+        lines.append(TABLE_HEADER)
         collation_pass: list[bool] = []
         for profile in PROFILES:
             samples = [
@@ -390,9 +391,9 @@ def render(results: Results, args: argparse.Namespace) -> str:
         txs = [f"{corpus.transactions:,}" if ok else "Unverified" for ok in collation_pass]
         agreement = "🟢 Identical" if all(collation_pass) else "—"
         lines += [
-            f"| Successor state root | {roots[0]} | {roots[1]} | {agreement} |",
-            f"| Gas used | {gas[0]} | {gas[1]} | {agreement} |",
-            f"| Transactions | {txs[0]} | {txs[1]} | {agreement} |",
+            ("Successor state root", roots[0], roots[1], agreement),
+            ("Gas used", gas[0], gas[1], agreement),
+            ("Transactions", txs[0], txs[1], agreement),
         ]
     if results.failures:
         lines += [
@@ -402,7 +403,23 @@ def render(results: Results, args: argparse.Namespace) -> str:
             *[f"- {error}" for error in results.failures],
         ]
     lines += ["", "See the validator performance artifact for per-process results and logs.", ""]
-    return "\n".join(lines)
+    # Use the same column positions in every section of the plain-text job log.
+    rows = [line for line in lines if isinstance(line, tuple)]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    output = []
+    for line in lines:
+        if isinstance(line, str):
+            output.append(line.lstrip("# ") if console else line)
+        elif console:
+            metric, base, head, change = line
+            output.append(f"{metric:<{widths[0]}}  {base:>{widths[1]}}  {head:>{widths[2]}}  {change}")
+            if line == TABLE_HEADER:
+                output.append("  ".join("-" * width for width in widths))
+        else:
+            output.append("| " + " | ".join(line) + " |")
+            if line == TABLE_HEADER:
+                output.append("| --- | ---: | ---: | ---: |")
+    return "\n".join(output)
 
 
 def main() -> int:
@@ -445,8 +462,16 @@ def main() -> int:
                 ).strip()
             binaries: dict[str, Path] = {}
             for revision, source in sources.items():
+                checkout = source
+                build_dir = work / revision
+                if os.environ.get("CCACHE_BASEDIR"):
+                    # Give ccache identical relative source and build paths for both revisions.
+                    build_dir.mkdir()
+                    checkout = build_dir / "src"
+                    checkout.symlink_to(source, target_is_directory=True)
+                    build_dir = build_dir / "build"
                 binaries[revision], results.binary_bytes[revision] = build(
-                    source, work / revision, logs, revision, args.build_jobs
+                    checkout, build_dir, logs, revision, args.build_jobs
                 )
             compare(binaries, work, logs, args, results)
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
@@ -464,7 +489,7 @@ def main() -> int:
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as stream:
             stream.write(report)
-    print(report)
+    print(render(results, args, console=True))
     return 1 if results.failures else 0
 
 
