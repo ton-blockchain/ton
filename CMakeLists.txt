@@ -2,6 +2,15 @@ cmake_minimum_required(VERSION 3.16 FATAL_ERROR)
 
 project(TON VERSION 0.5 LANGUAGES C CXX)
 
+# Clang implements CMake IPO with ThinLTO. Set the Release default before creating targets.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE
+   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+  message(STATUS "Enabling ThinLTO by default for Linux Clang Release builds")
+endif()
+
 #Compilation database
 set(CMAKE_EXPORT_COMPILE_COMMANDS 1)
 
