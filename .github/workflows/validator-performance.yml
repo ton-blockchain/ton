@@ -51,7 +51,7 @@ jobs:
       - name: Install build and measurement tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y autoconf automake build-essential clang cmake git libjemalloc-dev \
+          sudo apt-get install -y autoconf automake build-essential ccache clang cmake git libjemalloc-dev \
             libtool ninja-build perl pkg-config python3 time
 
       - name: Check out benchmark harness
@@ -92,10 +92,13 @@ jobs:
         env:
           CC: clang
           CXX: clang++
-          CCACHE_DISABLE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/validator-ccache
+          CCACHE_BASEDIR: ${{ runner.temp }}
+          CCACHE_MAXSIZE: 1G
         run: |
           python3 harness/benchmark/collation/compare-ci.py \
             --base-source base --head-source head --output "$RUNNER_TEMP/validator-performance"
+          ccache --show-stats
 
       - name: Upload benchmark report and logs
         if: ${{ !cancelled() }}
