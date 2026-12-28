@@ -23,6 +23,8 @@ function(ton_check_release_ipo exe_result shared_result)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
     try_compile(ton_ipo_link "${dir}/build-${ext}" "${dir}/main.${ext}"
       CMAKE_FLAGS "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=ON"
+                  "-DCMAKE_C_LINKER_LAUNCHER:STRING=${CMAKE_C_LINKER_LAUNCHER}"
+                  "-DCMAKE_CXX_LINKER_LAUNCHER:STRING=${CMAKE_CXX_LINKER_LAUNCHER}"
                   "-DCMAKE_EXE_LINKER_FLAGS_RELEASE:STRING=${CMAKE_EXE_LINKER_FLAGS_RELEASE}"
       LINK_LIBRARIES "${dir}/libfoo-${ext}.a")
     if(NOT ton_ipo_link)
