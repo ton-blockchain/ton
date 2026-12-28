@@ -447,6 +447,7 @@ class BitString : public CntObject {
   BitSliceWrite reserve_bitslice(unsigned req_bits);
   BitString& append(const BitSlice& bs);
   BitString& append_uint(unsigned long long value, unsigned bits);
+  BitString& append_byte(unsigned char value);
   BitSlice subslice(unsigned from, unsigned bits) const;
   BitSliceWrite subslice_write(unsigned from, unsigned bits);
   std::string to_hex() const {

@@ -99,6 +99,16 @@ BitString& BitString::append_uint(unsigned long long value, unsigned bits) {
   return *this;
 }
 
+BitString& BitString::append_byte(unsigned char value) {
+  const auto pos = offs + len;
+  if (pos % 8 != 0 || pos / 8 >= bytes_alloc) {
+    return append_uint(value, 8);
+  }
+  ptr[pos / 8] = value;
+  len += 8;
+  return *this;
+}
+
 BitString& BitString::append(const BitSlice& bs) {
   if (bs.size()) {
     extend(bs.size()).copy_from(bs.bits(), bs.size());
