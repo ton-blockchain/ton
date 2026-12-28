@@ -353,12 +353,9 @@ class ImprovedStructureCompressor {
   }
 
   void write_header_and_metadata() {
-    // Each vertex has one descriptor and may also have a length byte.
-    unsigned metadata_bytes = node_count_;
     // Calculate index of vertices in topsort
     for (unsigned i = 0; i < node_count_; ++i) {
       rank_[topo_order_[i]] = i;
-      metadata_bytes += has_length(i);
     }
 
     // Build compressed representation
@@ -376,8 +373,6 @@ class ImprovedStructureCompressor {
     result_.append_uint(node_count_, 32);
 
     // Store cell types and sizes
-    auto fields = result_.reserve_bitslice(metadata_bytes * 8);
-    auto metadata = fields.bits().get_byte_ptr();
     for (unsigned i = 0; i < node_count_; ++i) {
       unsigned node = topo_order_[i];
       unsigned current_cell_type = bool(cell_type_[node]) + pb_level_mask_[node];
@@ -386,14 +381,13 @@ class ImprovedStructureCompressor {
         DCHECK(current_refs_cnt == 0);
         current_refs_cnt = 1;
       }
-      *metadata++ = static_cast<td::uint8>((current_cell_type << 4) | current_refs_cnt);
+      result_.append_byte(static_cast<td::uint8>((current_cell_type << 4) | current_refs_cnt));
 
       if (has_length(node)) {
         auto size = cell_data_[node].size();
-        *metadata++ = static_cast<td::uint8>(is_data_small(node) ? 128 + size : (1 + size / 8) & 127);
+        result_.append_byte(static_cast<td::uint8>(is_data_small(node) ? 128 + size : (1 + size / 8) & 127));
       }
     }
-    DCHECK(metadata == fields.bits().get_byte_ptr() + metadata_bytes);
   }
 
   void write_direct_edges() {

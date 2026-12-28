@@ -207,6 +207,27 @@ TEST(Bitstrings, main) {
   REGRESSION_VERIFY(os.str());
 }
 
+TEST(Bitstrings, append) {
+  td::BitString bytes{8};
+  bytes.append_byte(0xab).append_byte(0xcd).append_uint(5, 4).append_byte(0x67);
+
+  td::BitString integers;
+  integers.append_uint(0xabcd, 16).append_uint(0x567, 12);
+
+  const unsigned char data[] = {0xab, 0xcd, 0x56, 0x70};
+  td::BitSlice bits{data, 28};
+  td::BitString slices;
+  slices.append(bits.subslice(0, 12)).append(bits.subslice(12, 16));
+
+  td::BitString reserved;
+  reserved.reserve_bitslice(28).bits().store_uint(0xabcd567, 28);
+
+  for (const auto* bs : {&bytes, &integers, &slices, &reserved}) {
+    ASSERT_EQ(bs->size(), 28u);
+    ASSERT_EQ(bs->to_hex(), "ABCD567");
+  }
+}
+
 void test_parse_dec(std::string s) {
   td::BigInt256 x, y;
   os << "s=\"" << s << "\"" << std::endl;
