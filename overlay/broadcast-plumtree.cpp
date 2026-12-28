@@ -1441,9 +1441,7 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_fec_payload(
                                   cert, part_size, part_hash, std::move(msg->signature_), msg->data_.clone());
   erase_missing_part(payload_key);
 
-  if (overlay->peer_receives_plumtree_broadcasts(from)) {
-    promote_eager(overlay, *s, from, true);
-  }
+  promote_eager(overlay, *s, from, true);
   send_useful(overlay, from, *part, broadcast_id);
   forward_payload(overlay, broadcast_id, *part, from);
 
@@ -1573,9 +1571,7 @@ td::actor::Task<> BroadcastsPlumtree::Impl::process_simple_payload(
                       << " tree_index=" << state_ptr->part.tree_index << " data_size=" << state_ptr->data.size()
                       << " from=" << from;
 
-  if (overlay->peer_receives_plumtree_broadcasts(from)) {
-    promote_eager(overlay, *s, from, true);
-  }
+  promote_eager(overlay, *s, from, true);
   send_useful(overlay, from, state_ptr->part, broadcast_id);
   forward_payload(overlay, broadcast_id, state_ptr->part, from);
   plumtree_stats_.note_delivered_broadcast();
