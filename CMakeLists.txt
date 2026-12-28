@@ -2,15 +2,6 @@ cmake_minimum_required(VERSION 3.16 FATAL_ERROR)
 
 project(TON VERSION 0.5 LANGUAGES C CXX)
 
-# Clang implements CMake IPO with ThinLTO. Set the Release default before creating targets.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
-   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE
-   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
-  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
-  message(STATUS "Enabling ThinLTO by default for Linux Clang Release builds")
-endif()
-
 #Compilation database
 set(CMAKE_EXPORT_COMPILE_COMMANDS 1)
 
@@ -638,6 +629,26 @@ if (TON_USE_ROCKSDB)
   option(TDDB_USE_ROCKSDB "Use rockdb" ON)
 endif()
 add_subdirectory(tddb)
+
+# Keep the installed TD archives and their dependencies usable by native linkers.
+set(ton_release_ipo_supported OFF)
+if(NOT TON_ONLY_TONLIB AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE
+   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+  include(CheckThinLTO)
+  ton_check_release_ipo(ton_release_ipo_supported)
+  if(ton_release_ipo_supported)
+    message(STATUS "Enabling ThinLTO by default for Linux Clang Release validator builds")
+    # Without Abseil the C++ SDK installs these archives too. Static TonlibJson
+    # and emulator builds also need native objects for their consumers.
+    if(TON_USE_ABSEIL AND NOT TONLIBJSON_STATIC AND NOT EMULATOR_STATIC)
+      set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    endif()
+  else()
+    message(STATUS "Building without ThinLTO: the C/C++ IPO link check failed")
+  endif()
+endif()
 add_subdirectory(tdtl)
 add_subdirectory(tl)
 add_subdirectory(terminal)
@@ -659,6 +670,11 @@ add_subdirectory(http)
 
 #BEGIN internal
 if (NOT TON_ONLY_TONLIB)
+if(ton_release_ipo_supported)
+  # All installable SDK libraries have been defined. Enable IPO for validator
+  # targets even when the SDK and validator are built together.
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
 add_subdirectory(tdfec)
 add_subdirectory(keyring)
 add_subdirectory(fec)
