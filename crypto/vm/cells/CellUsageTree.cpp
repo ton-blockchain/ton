@@ -16,6 +16,8 @@
 
     Copyright 2017-2020 Telegram Systems LLP
 */
+#include <algorithm>
+
 #include "vm/boc.h"
 #include "vm/cells/CellUsageTree.h"
 
@@ -47,6 +49,14 @@ CellUsageTree::NodePtr CellUsageTree::NodePtr::create_child(unsigned ref_id, Ref
     return {};
   }
   return {tree_weak_, tree->create_child(node_id_, ref_id, std::move(cell))};
+}
+
+CellUsageTree* CellUsageTree::NodePtr::find_from_trees(td::Span<CellUsageTree*> trees) const {
+  auto tree = tree_weak_.lock();
+  if (tree && std::find(trees.begin(), trees.end(), tree.get()) != trees.end()) {
+    return tree.get();
+  }
+  return nullptr;
 }
 
 bool CellUsageTree::NodePtr::is_from_tree(const CellUsageTree* master_tree) const {
@@ -92,6 +102,17 @@ bool CellUsageTree::has_mark(NodeId node_id) const {
   return nodes_[node_id].has_mark;
 }
 
+td::Status CellUsageTree::load_marked_paths() {
+  for (NodeId i = root_id(); i < nodes_.size(); ++i) {
+    if (nodes_[i].has_mark && nodes_[i].call_load_callback) {
+      auto cell = nodes_[i].cell;
+      TRY_RESULT(loaded, cell->load_cell());
+      on_load(i, loaded);
+    }
+  }
+  return td::Status::OK();
+}
+
 void CellUsageTree::set_mark(NodeId node_id, bool mark) {
   if (node_id == 0) {
     return;
@@ -132,6 +153,9 @@ void CellUsageTree::on_load(NodeId node_id, const Cell::LoadedCell& loaded_cell)
   if (ignore_loads_ || !nodes_[node_id].call_load_callback) {
     return;
   }
+  if (load_journal_) {
+    load_journal_->push_back({node_id, nodes_[node_id].is_loaded, nodes_[node_id].call_load_callback});
+  }
   nodes_[node_id].is_loaded = true;
   bool repeat_callback = false;
   if (cell_load_callback_) {
@@ -164,6 +188,35 @@ CellUsageTree::NodeId CellUsageTree::create_node(NodeId parent_id, Ref<Cell> cel
   CellSlice parent_cs{NoVm{}, parent.cell};
   node.merkle_depth = parent_cs.child_merkle_depth(parent.merkle_depth);
   return res;
+}
+
+void CellUsageTree::Recorder::begin_epoch(CellUsageTree* tree) {
+  CHECK(!tree_ && tree && !tree->load_journal_);
+  tree_ = tree;
+  tree_->load_journal_ = &journal_;
+}
+
+CellUsageTree::Recorder::Checkpoint CellUsageTree::Recorder::checkpoint() const {
+  CHECK(tree_);
+  return journal_.size();
+}
+
+void CellUsageTree::Recorder::commit_epoch() {
+  CHECK(tree_);
+  tree_->load_journal_ = nullptr;
+  tree_ = nullptr;
+  journal_.clear();
+}
+
+void CellUsageTree::Recorder::rollback(Checkpoint checkpoint) {
+  CHECK(tree_ && checkpoint <= journal_.size());
+  while (journal_.size() > checkpoint) {
+    const auto& change = journal_.back();
+    auto& node = tree_->nodes_[change.node_id];
+    node.is_loaded = change.is_loaded;
+    node.call_load_callback = change.call_load_callback;
+    journal_.pop_back();
+  }
 }
 
 }  // namespace vm
