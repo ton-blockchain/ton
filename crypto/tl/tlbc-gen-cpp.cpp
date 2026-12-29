@@ -16,6 +16,8 @@
 
     Copyright 2017-2020 Telegram Systems LLP
 */
+#include <filesystem>
+
 #include "td/utils/bits.h"
 #include "td/utils/filesystem.h"
 
@@ -3446,7 +3448,7 @@ void generate_cpp_output(std::string filename = "", int options = 0) {
       generate_cpp_output_to(filename + ".h", options & ~2, {tlb_library_header_name});
     }
     if (gen_cpp) {
-      generate_cpp_output_to(filename + ".cpp", options & ~1, {filename + ".h"});
+      generate_cpp_output_to(filename + ".cpp", options & ~1, {std::filesystem::path(filename).filename().string() + ".h"});
     }
   }
 }
