@@ -1,0 +1,61 @@
+name: Feature branch CI
+
+on:
+  push:
+    branches-ignore: [master, testnet]
+  pull_request:
+    branches-ignore: [master, testnet]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+# Called workflows share this caller's github.workflow value and need distinct concurrency groups.
+jobs:
+  linux-arm64-appimage:
+    if: &neodix42_change github.actor == 'neodix42' && !github.event.deleted
+    permissions: &cache_permissions
+      contents: read
+      actions: write
+    uses: ./.github/workflows/build-ton-linux-arm64-appimage.yml
+
+  linux-arm64-shared:
+    if: *neodix42_change
+    permissions: *cache_permissions
+    uses: ./.github/workflows/build-ton-linux-arm64-shared.yml
+
+  linux-x86-64-appimage:
+    if: *neodix42_change
+    permissions: *cache_permissions
+    uses: ./.github/workflows/build-ton-linux-x86-64-appimage.yml
+
+  linux-x86-64-shared:
+    if: *neodix42_change
+    permissions: *cache_permissions
+    uses: ./.github/workflows/build-ton-linux-x86-64-shared.yml
+
+  macos-15-arm64-portable:
+    if: *neodix42_change
+    permissions: *cache_permissions
+    uses: ./.github/workflows/build-ton-macos-15-arm64-portable.yml
+
+  macos-15-arm64-shared:
+    if: *neodix42_change
+    permissions: *cache_permissions
+    uses: ./.github/workflows/build-ton-macos-15-arm64-shared.yml
+
+  wasm-emscripten:
+    if: *neodix42_change
+    uses: ./.github/workflows/build-ton-wasm-emscripten.yml
+
+  lint:
+    if: *neodix42_change
+    uses: ./.github/workflows/lint.yml
+
+  x86-64-windows:
+    if: *neodix42_change
+    uses: ./.github/workflows/ton-x86-64-windows.yml
+
+  validator-performance:
+    if: *neodix42_change
+    uses: ./.github/workflows/validator-performance.yml

@@ -629,6 +629,28 @@ if (TON_USE_ROCKSDB)
   option(TDDB_USE_ROCKSDB "Use rockdb" ON)
 endif()
 add_subdirectory(tddb)
+
+# Keep the installed TD archives and their dependencies usable by native linkers.
+set(ton_enable_validator_ipo OFF)
+if(NOT TON_ONLY_TONLIB AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE
+   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+  include(CheckThinLTO)
+  ton_check_release_ipo(ton_exe_ipo_supported ton_shared_ipo_supported)
+  # BUILD_SHARED_LIBS can create shared targets even after the SDK is defined.
+  if(ton_exe_ipo_supported AND (NOT BUILD_SHARED_LIBS OR ton_shared_ipo_supported))
+    set(ton_enable_validator_ipo ON)
+    message(STATUS "Enabling ThinLTO by default for Linux Clang Release validator builds")
+    # Without Abseil the C++ SDK installs these archives too. Static TonlibJson
+    # and emulator builds also need native objects for their consumers.
+    if(ton_shared_ipo_supported AND TON_USE_ABSEIL AND NOT TONLIBJSON_STATIC AND NOT EMULATOR_STATIC)
+      set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    endif()
+  else()
+    message(STATUS "Building without ThinLTO: a required Release IPO link check failed")
+  endif()
+endif()
 add_subdirectory(tdtl)
 add_subdirectory(tl)
 add_subdirectory(terminal)
@@ -650,6 +672,11 @@ add_subdirectory(http)
 
 #BEGIN internal
 if (NOT TON_ONLY_TONLIB)
+if(ton_enable_validator_ipo)
+  # All installable SDK libraries have been defined. Enable IPO for validator
+  # targets even when the SDK and validator are built together.
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
 add_subdirectory(tdfec)
 add_subdirectory(keyring)
 add_subdirectory(fec)
