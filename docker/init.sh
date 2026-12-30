@@ -77,14 +77,23 @@ else
 fi
 
 if [ ! -z "$DUMP_URL" ]; then
-    echo -e "\e[1;32m[+]\e[0m Using provided dump $DUMP_URL"
-    if [ ! -f "dump_downloaded" ]; then
-      echo -e "\e[1;32m[+]\e[0m Downloading dump..."
-      curl --retry 10 --retry-delay 30 -Ls $DUMP_URL | pv | plzip -d -n8 | tar -xC /var/ton-work/db
-      touch dump_downloaded
+    if [ ! -d "celldb" ] && [ ! -d "dump_ready" ]; then
+      echo -e "\e[1;32m[+]\e[0m Downloading dump $DUMP_URL, the number of downloaded bytes is printed every minute"
+      rm -rf dump_tmp && mkdir dump_tmp
+      (set -o pipefail; curl --retry 10 --retry-delay 30 -fLsS "$DUMP_URL" | pv -nb -i 60 | plzip -d -n8 | tar -xC dump_tmp --exclude=error)
+      test $? -eq 0 || { echo "Cannot load dump"; exit 2; }
+      mv dump_tmp dump_ready
+      test $? -eq 0 || { echo "Cannot rename the dump directory"; exit 2; }
+      echo -e "\e[1;32m[+]\e[0m Dump is loaded"
     else
-      echo -e "\e[1;32m[+]\e[0m Dump has been already used."
+      echo -e "\e[1;33m[=]\e[0m Found existing database, skipping dump download"
     fi
+fi
+
+# Move the loaded dump to the database directory, also after an interrupted move
+if [ -d "dump_ready" ]; then
+    find dump_ready -mindepth 1 -maxdepth 1 -exec mv -t . {} + && rmdir dump_ready
+    test $? -eq 0 || { echo "Cannot move dump to the database directory"; exit 2; }
 fi
 
 if [ -z "$STATE_TTL" ]; then
